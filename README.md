@@ -1,18 +1,12 @@
-> [!IMPORTANT]
-> **📢 暂停更新公告 / Maintenance Paused**
->
-> 本项目（`hongguo-drama`）自 **v8.5** 起暂停更新与维护，归期未定——维护者暂别键盘，携女友远赴新加坡度假去啦 🇸🇬🌴。
-> 现版本可继续正常使用，代码遵循 GPL-3.0 协议完全开源，欢迎社区自由 Fork 延续。详情请参阅 👉 [完整多语公告 (#222)](https://github.com/jackotom/hongguo-drama/issues/222)。
->
-> *Development is temporarily paused as the maintainer heads to Singapore with his girlfriend. Return date TBD. v8.5 remains available under GPL-3.0.*
-
 <p align="center">
-  <img src="build/icon.png" alt="红果短剧桌面版图标" width="112" height="112">
+  <img src="build/icon.png" alt="红果短剧桌面版图标" width="104" height="104">
 </p>
 
-<h1 align="center">红果短剧 · 桌面与NAS</h1>
+<h1 align="center">红果短剧 · 桌面版</h1>
 
-<p align="center">发现好剧，接着上次看。搜索、播放、下载、追剧与合并导出，在一个桌面应用里完成。</p>
+<p align="center"><strong>找到想看的，接着上次看的；下载、整理、合并，都在一处完成。</strong></p>
+
+<p align="center">把红果、西饭、河马放进同一个剧库。<br>支持 macOS、Windows 与 Linux，观看进度、收藏和下载记录留在本机。</p>
 
 <p align="center">
   <a href="https://github.com/jackotom/hongguo-drama/releases/latest"><img alt="最新公开版本" src="https://img.shields.io/github/v/release/jackotom/hongguo-drama?style=flat-square"></a>
@@ -22,37 +16,70 @@
 </p>
 
 <p align="center">
-  <a href="#下载与安装"><strong>下载与安装</strong></a> ·
+  <a href="#下载与安装"><strong>下载 v8.6</strong></a> ·
+  <a href="#一眼看懂">一眼看懂</a> ·
   <a href="#完整功能">完整功能</a> ·
   <a href="#界面与演示">界面与演示</a> ·
+  <a href="#开始使用">开始使用</a> ·
   <a href="#常见问题">常见问题</a> ·
-  <a href="#贡献者">贡献与致谢</a> ·
   <a href="https://github.com/jackotom/hongguo-drama/issues">反馈问题</a>
 </p>
 
+## 一眼看懂
+
+- **一个入口找三个来源**：统一搜索红果、西饭、河马，分类、榜单、链接解析和分集详情都在同一页。
+- **看到哪，回来接着看**：在线与本地播放共用剧库；断点续播、自动连播、倍速、画中画和后续两集预取可组合使用。
+- **下载后也容易整理**：选集、清晰度、失败重试、并发队列、剧库管理和整剧合并，不必在不同工具间来回切换。
+- **窗口能跟着场景变**：横屏、竖屏、置顶、小窗与系统画中画；需要专注时在桌面看，需要切出去时继续悬浮播放。
+
 ## 下载与安装
 
-**当前正式版：8.5**（内部`8.5.0`，桌面构建`8.5.1`）。
+**当前正式版：8.6**（内部 `8.6.0`，桌面构建 `8.6.1`）。
 
-8.5 修复官网剧集页 `vid_list` 缩水与混淆 `v1_...` ID 导致的缺集与公开兜底失效（#217），分集读取升级为 `openhongguo → 签名 App video_detail/v1 → 官网 → 旧 preload` 四路链路并支持 `v1_...` 公开兜底映射；修复双栈代理/VPN Fake-IP（`fc00::/18`、`::ffff:198.18.0.0/111`）触发的安全校验误判（#215）；修复兼容模式跨画质反复自动转码循环并补齐转码产物 H.264 校验（#216）。实际状态与验收回执见[8.5记录](docs/release-8.5.md)。
+这次更新主要把日常使用里的几个卡点补齐：
 
-| 平台 | 8.5 正式附件 | 验收状态 |
+- 新增**繁體中文（台灣）**語系與 macOS 多語系名稱支援（#225，感谢 [@tenyi](https://github.com/tenyi)）。
+- 修复 macOS 连播黑屏、反复转码，以及 Anime4K WebGPU 切集后的资源释放问题（#224、#226，感谢 [@GreenLv](https://github.com/GreenLv)）。
+- 修复 Linux Wayland 会话下开启隐身小窗后界面消失、无法唤回的问题（#223，感谢 [@SunMoonStar2000](https://github.com/SunMoonStar2000)）。
+- 修复发现页详情弹窗与观看记录中的封面预览破图。
+- 四平台统一由 GitHub Actions 云端构建并直传发行页。
+
+| 平台 | 8.6 正式附件 | 说明 |
 |---|---|---|
-| Apple芯片Mac，macOS 13+ | [DMG](https://github.com/jackotom/hongguo-drama/releases/download/v8.5/Hongguo-8.5-mac-arm64.dmg) | 签名、公证装订、Gatekeeper 与普通启动通过 |
-| Intel Mac，macOS 13+ | [DMG](https://github.com/jackotom/hongguo-drama/releases/download/v8.5/Hongguo-8.5-mac-x64.dmg) | Rosetta 普通启动与公证通过；实体 Intel 未验 |
-| Windows x64 | [安装版](https://github.com/jackotom/hongguo-drama/releases/download/v8.5/hongguo-downloader-8.5-win-x64-setup.exe) · [便携EXE](https://github.com/jackotom/hongguo-drama/releases/download/v8.5/hongguo-downloader-8.5-win-x64.exe) · [便携ZIP](https://github.com/jackotom/hongguo-drama/releases/download/v8.5/hongguo-downloader-8.5-win-x64.zip) | 云端构建与最终 SDK 队列、播放、安装升级验收；EXE 未签名 |
-| Linux x64 | [AppImage](https://github.com/jackotom/hongguo-drama/releases/download/v8.5/hongguo-downloader-8.5-linux-x64.AppImage) | 云端最终 AppImage 两集真实静音播放通过 |
+| **Apple 芯片 Mac**（M1–M4，macOS 13+） | [DMG](https://github.com/jackotom/hongguo-drama/releases/download/v8.6/Hongguo-8.6-mac-arm64.dmg) · [ZIP](https://github.com/jackotom/hongguo-drama/releases/download/v8.6/hongguo-downloader-8.6-mac-arm64.zip) | 云端构建，**未签名／未公证**，首次打开见下方指南 |
+| **Intel Mac**（x64，macOS 13+） | [DMG](https://github.com/jackotom/hongguo-drama/releases/download/v8.6/Hongguo-8.6-mac-x64.dmg) · [ZIP](https://github.com/jackotom/hongguo-drama/releases/download/v8.6/hongguo-downloader-8.6-mac-x64.zip) | 云端构建，**未签名／未公证**，首次打开见下方指南 |
+| **Windows x64** | [安装版](https://github.com/jackotom/hongguo-drama/releases/download/v8.6/hongguo-downloader-8.6-win-x64-setup.exe) · [便携 EXE](https://github.com/jackotom/hongguo-drama/releases/download/v8.6/hongguo-downloader-8.6-win-x64.exe) · [便携 ZIP](https://github.com/jackotom/hongguo-drama/releases/download/v8.6/hongguo-downloader-8.6-win-x64.zip) | 云端构建；EXE 未签名 |
+| **Linux x64** | [AppImage](https://github.com/jackotom/hongguo-drama/releases/download/v8.6/hongguo-downloader-8.6-linux-x64.AppImage) | 云端构建；赋予执行权限后运行 |
 
-[8.5发行页](https://github.com/jackotom/hongguo-drama/releases/tag/v8.5) · [SHA256](https://github.com/jackotom/hongguo-drama/releases/download/v8.5/SHA256SUMS.txt) · [精确源码](https://github.com/jackotom/hongguo-drama/releases/download/v8.5/hongguo-drama-8.5-source.zip)。上游部分片源仍可能限流、404、仅预览、空响应或 CDN 超时，不保证所有内容永久可播。
+[8.6 发行页](https://github.com/jackotom/hongguo-drama/releases/tag/v8.6) · [SHA256](https://github.com/jackotom/hongguo-drama/releases/download/v8.6/SHA256SUMS.txt) · [精确源码](https://github.com/jackotom/hongguo-drama/releases/download/v8.6/hongguo-drama-8.6-source.zip)。上游部分片源仍可能限流、404、仅预览、空响应或 CDN 超时，不保证所有内容永久可播。
 
-**Android手机APK／Android TV版：** 请前往 [N3urda/hongguoTV](https://github.com/N3urda/hongguoTV) 下载。该项目独立维护；版本、兼容性与测试状态以该项目发布页为准，不计入本项目的四平台附件或验收。
+> **Android手机APK／Android TV版：** 请前往 [N3urda/hongguoTV](https://github.com/N3urda/hongguoTV) 下载。该项目独立维护；版本、兼容性与测试状态以该项目发布页为准，不计入本项目的四平台附件或验收。
+
+### 第一次打开被系统拦截？
+
+> [!WARNING]
+> **macOS 用户必看（v8.6 为未签名／未公证版）**
+>
+> v8.6 的 **Apple 芯片（arm64）** 与 **Intel 芯片（x64）** 安装包均为 GitHub Actions 云端构建的**未签名、未公证版本**。首次打开时 macOS 会提示 **「“红果短剧”已损坏，无法打开」** 或 **「无法验证开发者」**，这并不代表文件真的损坏。
+>
+> 1. 打开下载的 `.dmg`，将 **红果短剧.app** 拖入 **应用程序（Applications）**。
+> 2. 打开 **终端（Terminal）**，执行：
+>    ```bash
+>    xattr -cr /Applications/红果短剧.app
+>    ```
+> 3. 回到「应用程序」双击 **红果短剧**。若仍提示无法验证开发者，请到 **系统设置 → 隐私与安全性**，找到被拦截的应用并点击 **仍要打开**。
+
+| 其他平台 | 首次打开方式 |
+| --- | --- |
+| **Windows** | 安装版与便携版 EXE 均未签名；如遇 Microsoft Defender SmartScreen 蓝色拦截弹窗，点击 **「更多信息」→「仍要运行」** 即可。 |
+| **Linux** | 给 AppImage 添加可执行权限后运行：`chmod +x hongguo-downloader-8.6-linux-x64.AppImage && ./hongguo-downloader-8.6-linux-x64.AppImage` |
 
 ## 开始使用
 
-1. 打开「设置」，选择下载目录并保存。
-2. 在「发现短剧」浏览，或在「搜索与下载」输入剧名、红果分享链接或剧集 ID。
-3. 打开详情点「立即播放」，也可选择集数与清晰度加入下载队列。
-4. 下次从「我的剧库」或「观看记录」接着看；下载进度、失败重试和整剧合并在「下载管理」。
+1. 在「设置」里选好下载目录。
+2. 去「发现短剧」逛一逛，或直接输入剧名、分享链接、剧集 ID。
+3. 打开详情，点「立即播放」或把想保存的集数加入下载队列。
+4. 下次从「我的剧库」或「观看记录」继续；下载任务、失败重试和整剧合并都在「下载管理」。
 
 ## 完整功能
 
@@ -200,9 +227,9 @@
 
 ## 界面与演示
 
-![红果短剧 1.6：热播推荐与公开榜单](docs/screenshots/macos-v1.6-hot.jpg)
+![红果短剧 8.6：热播推荐与公开榜单](docs/screenshots/macos-v8.6-hot.png)
 
-<p align="center"><sub>macOS 1.6 正式版实拍：热播推荐页面。截图中的片单与热度为截取时的公开榜单内容，会随来源更新。</sub></p>
+<p align="center"><sub>macOS 8.6 正式版实拍：热播推荐页面。截图中的片单与热度为截取时的公开榜单内容，会随来源更新。</sub></p>
 
 <details>
 <summary>观看 3 分钟功能介绍（基于 1.3，未包含后续更新）</summary>
@@ -313,9 +340,15 @@ FFmpeg 二进制不提交到 Git。重新分发编译包时，请按 GPL 要求�
 
 以上按实际贡献致谢。GitHub 右侧 Contributors 由提交历史与账号关联自动生成，此名单不改变提交作者或统计。
 
-**代码提交作者：** [@jackotom](https://github.com/jackotom)、[@ZainCheung](https://github.com/ZainCheung)。
+**代码提交作者：** [@jackotom](https://github.com/jackotom)、[@ZainCheung](https://github.com/ZainCheung)、[@tenyi](https://github.com/tenyi)、[@GreenLv](https://github.com/GreenLv)、[@SunMoonStar2000](https://github.com/SunMoonStar2000)。
 
-**PR 提交者（10 位）：** [@aaaasssddfgh](https://github.com/aaaasssddfgh)、[@anupam-orbis](https://github.com/anupam-orbis)、[@ceco3000](https://github.com/ceco3000)、[@jackotom](https://github.com/jackotom)、[@jayeeliu](https://github.com/jayeeliu)、[@j2-cuong](https://github.com/j2-cuong)、[@jjay5520](https://github.com/jjay5520)、[@roytjus](https://github.com/roytjus)、[@xinbaojian](https://github.com/xinbaojian)、[@ZainCheung](https://github.com/ZainCheung)。未合并的方案也保留提交致谢，不代表已经采用。
+**PR 提交者（12 位）：** [@aaaasssddfgh](https://github.com/aaaasssddfgh)、[@anupam-orbis](https://github.com/anupam-orbis)、[@ceco3000](https://github.com/ceco3000)、[@GreenLv](https://github.com/GreenLv)、[@jackotom](https://github.com/jackotom)、[@jayeeliu](https://github.com/jayeeliu)、[@j2-cuong](https://github.com/j2-cuong)、[@jjay5520](https://github.com/jjay5520)、[@roytjus](https://github.com/roytjus)、[@tenyi](https://github.com/tenyi)、[@xinbaojian](https://github.com/xinbaojian)、[@ZainCheung](https://github.com/ZainCheung)。未合并的方案也保留提交致谢，不代表已经采用。
+
+### 8.6
+
+- **[@tenyi](https://github.com/tenyi)**：通过 [PR #225](https://github.com/jackotom/hongguo-drama/pull/225) 新增繁體中文（台灣）語系、完整台灣在地化翻譯與 macOS 多語系應用名稱支援。
+- **[@GreenLv](https://github.com/GreenLv)**：报告 [Issue #224](https://github.com/jackotom/hongguo-drama/issues/224) 并通过 [PR #226](https://github.com/jackotom/hongguo-drama/pull/226) 修复 macOS 播放兼容回退与 Anime4K GPU 资源释放问题。
+- **[@SunMoonStar2000](https://github.com/SunMoonStar2000)**：通过 [Issue #223](https://github.com/jackotom/hongguo-drama/issues/223) 定位并提供 Linux Wayland 会话下隐身小窗消失的修复方案。
 
 <details>
 <summary>展开全部 82 位问题反馈者</summary>
@@ -350,3 +383,4 @@ GitHub 右侧 Contributors 按真实提交历史自动生成；本节单独向 P
 - **Electron、React、FFmpeg 与 x264**：桌面运行、界面和媒体处理组件，许可详情见上述声明。
 
 开源许可适用于软件，不授予剧集内容的再分发权。安装包不包含剧集媒体；作品版权归原平台及创作者所有。请仅处理你有权访问、下载或备份的内容，遵守平台条款与相关法律，勿用于未经授权的传播或商业盗版。平台接口可能调整，某次验证通过不保证后续片源持续可用。
+
