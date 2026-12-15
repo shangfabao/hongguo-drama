@@ -1,5 +1,9 @@
-<!-- 9.1 official release; historical credits retained. -->
+<!-- 9.4 released; historical credits retained. -->
 # 贡献者与问题反馈致谢
+
+## 9.4 观看进度同步贡献（2026-12-14）
+
+- **[@ekkooo233](https://github.com/ekkooo233)**：提交 [PR #244](https://github.com/jackotom/hongguo-drama/pull/244)，新增默认关闭的红果在线剧集观看进度同步、账号状态显示与相关回归测试。
 
 ## 9.0 官方收藏修复致谢（2026-12-10）
 
