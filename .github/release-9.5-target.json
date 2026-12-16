@@ -1,7 +1,7 @@
 {
-  "publicVersion": "9.4",
-  "internalVersion": "9.4.0",
-  "desktopBuild": "9.4.1",
+  "publicVersion": "9.5",
+  "internalVersion": "9.5.0",
+  "desktopBuild": "9.5.1",
   "platforms": [
     "macOS arm64 (unsigned)",
     "macOS x64 (unsigned)",
@@ -10,5 +10,5 @@
   ],
   "status": "released",
   "releaseAssets": "binaries-only",
-  "frozenSha": "9b27b12b0039bbbc777b93a5236f96dc7aa74854"
+  "frozenSha": "46e0cd766ed25cfb96c34b11905394cf311c6111"
 }
