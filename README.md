@@ -55,30 +55,29 @@ This project is an unofficial desktop client independently maintained by an indi
 
 ## Download & Install
 
-**Current release: v9.5** (internal `9.5.0`, desktop build `9.5.1`).
+**Current release: v9.8** (internal `9.8.0`, desktop build `9.8.1`).
 
-Highlights in v9.5:
+Highlights in v9.8:
 
-- **Immersive feed keeps fullscreen (#245):** switching to the Immersive Feed menu while the app is fullscreen now keeps fullscreen active instead of exiting fullscreen to resize bounds.
-- **Official favorites gateway resilience (#246):** reading official folders now uses lightweight list requests, shrinks detail page batches on HTTP 504/timeout, retries read-only requests across `fqnovel.com` edge hosts, preserves 19-digit `folder_id` values, keeps folder rows even when the cloud shelf errors, and clarifies load errors in the UI (write operations never retry).
-- **Linux / UOS AppImage playback reliability (#247):** Linux now defaults to the bundled WASM software decoder (still overridable in Decoder settings), detects zero-frame black-screen playback, falls back to software decoding if transcoding tools fail, and falls back to runnable system `ffmpeg`/`ffprobe` (with AppImage `LD_LIBRARY_PATH` sanitization and `libopenh264` fallback) when bundled Linux binaries cannot execute on older glibc systems such as UOS.
+- **Official Hongguo danmaku emojis with Emoji fallback (PR #250 by [@whuib](https://github.com/whuib)):** timeline danmaku and episode comment danmaku now render the 53 official Hongguo CDN PNG emojis on demand (anonymous CORS, no referrer), falling back seamlessly to system Emoji before load or on failure with fixed width placeholders and accurate multi-emoji lane width calculation.
+- **Completed missing emoji fallback mappings & input hardening:** added missing tokens such as `[KISS]`, `[求爆更]`, `[求关注]`, and `[马上有福]` (`🐎` fallback as official web CDN has no PNG for it), and hardened `danmakuLine` against empty or non-string inputs.
 - Four-platform builds remain GitHub Actions-only (unsigned/unnotarized macOS arm64 & x64, Windows x64, Linux x64 AppImage); the Release does not actively include source archives.
 
-| Platform | v9.5 Assets | Notes |
+| Platform | v9.8 Assets | Notes |
 |---|---|---|
-| **Apple Silicon Mac** (M1–M4, macOS 13+) | [DMG](https://github.com/jackotom/hongguo-drama/releases/download/v9.5/Hongguo-9.5-mac-arm64.dmg) · [ZIP](https://github.com/jackotom/hongguo-drama/releases/download/v9.5/hongguo-downloader-9.5-mac-arm64.zip) | Cloud build (unsigned/unnotarized); see First Launch below |
-| **Intel Mac** (x64, macOS 13+) | [DMG](https://github.com/jackotom/hongguo-drama/releases/download/v9.5/Hongguo-9.5-mac-x64.dmg) · [ZIP](https://github.com/jackotom/hongguo-drama/releases/download/v9.5/hongguo-downloader-9.5-mac-x64.zip) | Cloud build (unsigned/unnotarized); see First Launch below |
-| **Windows x64** | [Installer](https://github.com/jackotom/hongguo-drama/releases/download/v9.5/hongguo-downloader-9.5-win-x64-setup.exe) · [Portable EXE](https://github.com/jackotom/hongguo-drama/releases/download/v9.5/hongguo-downloader-9.5-win-x64.exe) · [Portable ZIP](https://github.com/jackotom/hongguo-drama/releases/download/v9.5/hongguo-downloader-9.5-win-x64.zip) | Cloud build; unsigned EXE |
-| **Linux x64** | [AppImage](https://github.com/jackotom/hongguo-drama/releases/download/v9.5/hongguo-downloader-9.5-linux-x64.AppImage) | Cloud build; mark executable before running |
+| **Apple Silicon Mac** (M1–M4, macOS 13+) | [DMG](https://github.com/jackotom/hongguo-drama/releases/download/v9.8/Hongguo-9.8-mac-arm64.dmg) · [ZIP](https://github.com/jackotom/hongguo-drama/releases/download/v9.8/hongguo-downloader-9.8-mac-arm64.zip) | Cloud build (unsigned/unnotarized); see First Launch below |
+| **Intel Mac** (x64, macOS 13+) | [DMG](https://github.com/jackotom/hongguo-drama/releases/download/v9.8/Hongguo-9.8-mac-x64.dmg) · [ZIP](https://github.com/jackotom/hongguo-drama/releases/download/v9.8/hongguo-downloader-9.8-mac-x64.zip) | Cloud build (unsigned/unnotarized); see First Launch below |
+| **Windows x64** | [Installer](https://github.com/jackotom/hongguo-drama/releases/download/v9.8/hongguo-downloader-9.8-win-x64-setup.exe) · [Portable EXE](https://github.com/jackotom/hongguo-drama/releases/download/v9.8/hongguo-downloader-9.8-win-x64.exe) · [Portable ZIP](https://github.com/jackotom/hongguo-drama/releases/download/v9.8/hongguo-downloader-9.8-win-x64.zip) | Cloud build; unsigned EXE |
+| **Linux x64** | [AppImage](https://github.com/jackotom/hongguo-drama/releases/download/v9.8/hongguo-downloader-9.8-linux-x64.AppImage) | Cloud build; mark executable before running |
 
-[v9.5 Release Page](https://github.com/jackotom/hongguo-drama/releases/tag/v9.5) · [SHA256](https://github.com/jackotom/hongguo-drama/releases/download/v9.5/SHA256SUMS.txt).
+[v9.8 Release Page](https://github.com/jackotom/hongguo-drama/releases/tag/v9.8) · [SHA256](https://github.com/jackotom/hongguo-drama/releases/download/v9.8/SHA256SUMS.txt).
 
 > **Android Phone APK / Android TV:** Please download from [N3urda/hongguoTV](https://github.com/N3urda/hongguoTV) (independently maintained).
 
 ### First Launch Tips
 
 > [!WARNING]
-> **macOS (v9.5 is unsigned / unnotarized)**
+> **macOS (v9.8 is unsigned / unnotarized)**
 >
 > macOS may report that the app is "damaged" or from an "unidentified developer" on first launch:
 > 1. Open the `.dmg` and drag the app into **Applications**.
@@ -91,7 +90,7 @@ Highlights in v9.5:
 | Platform | First Launch |
 |---|---|
 | **Windows** | If Microsoft Defender SmartScreen warns on the unsigned EXE, click **More info → Run anyway**. |
-| **Linux** | Make the AppImage executable and run it: `chmod +x hongguo-downloader-9.5-linux-x64.AppImage && ./hongguo-downloader-9.5-linux-x64.AppImage` |
+| **Linux** | Make the AppImage executable and run it: `chmod +x hongguo-downloader-9.8-linux-x64.AppImage && ./hongguo-downloader-9.8-linux-x64.AppImage` |
 
 ## Quick Start
 
@@ -116,7 +115,7 @@ All shortcuts can be customized in **Settings → Playback Shortcuts**.
 
 ## Preview
 
-![Hongguo Drama immersive feed](docs/screenshots/macos-v9.4-immersive.png)
+![Hongguo Drama 9.9.1 discover view](docs/screenshots/macos-v9.9.1-discover.png)
 
 ## FAQ
 
