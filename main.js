@@ -582,6 +582,10 @@ function loadSeriesRegistry() {
 function saveSeriesRegistry() {
   invalidateSeriesProgress();
   store.saveSeries(seriesRegistry);
+  if (typeof store.getSeries === 'function') {
+    const saved = store.getSeries();
+    if (Array.isArray(saved)) seriesRegistry = saved;
+  }
 }
 
 /**
@@ -2256,7 +2260,7 @@ ipcMain.handle('find-series-sequels', async (_event, seriesId, options = {}) => 
   const entry = seriesRegistry.find(item => String(item.series_id) === String(seriesId));
   if (!entry) return { success: false, results: [], error: '未找到该剧档案，请先打开剧集详情。' };
   const deadline = Date.now() + 22000;
-  const direction = options?.direction === 'prev' ? 'prev' : 'next';
+  const direction = options?.direction === 'prev' ? 'prev' : options?.direction === 'all' ? 'all' : 'next';
   return seriesSearch.findSeriesSequels(entry, seriesRegistry.filter(item => !item.forgotten),
     (kw, call) => searchAtSource(kw, { source: watchHistory.sourceOf(String(entry.series_id)), deadline, ...(call || {}) }),
     { localOnly: options?.localOnly === true, direction, deadline });
@@ -2325,6 +2329,25 @@ ipcMain.handle('forget-series', async (_event, seriesId, options = {}) => {
     store.saveSeries(next);
     seriesRegistry = next;
     return { success: true };
+  } catch (error) { return { success: false, error: error.message }; }
+});
+
+/** 批量永久移除全部当前剧库记录（不删除本地已下载视频文件）。 */
+ipcMain.handle('forget-all-series', async (_event, options = {}) => {
+  try {
+    const activeEntries = seriesRegistry.filter(entry => !entry.dismissed && !entry.forgotten);
+    if (!activeEntries.length) return { success: true, count: 0 };
+    if (options.clearCache === true) {
+      for (const entry of activeEntries) {
+        await clearSeriesPlaybackCache(String(entry.series_id)).catch(() => {});
+      }
+    }
+    const next = seriesRegistry.map(entry => (!entry.dismissed && !entry.forgotten)
+      ? { ...entry, episodes: [], dismissed: true, forgotten: true }
+      : entry);
+    store.saveSeries(next);
+    seriesRegistry = next;
+    return { success: true, count: activeEntries.length };
   } catch (error) { return { success: false, error: error.message }; }
 });
 
@@ -3591,7 +3614,7 @@ ipcMain.handle('save-playback-position', async (event, seriesId, vidIndex, curre
         map[sid] = watchHistory.recordPlayback(map[sid], series, Number(vidIndex), Number(currentTime), Date.now(), metadata);
       });
     }
-    if (metadata?.syncId && watchHistory.sourceOf(sid) === 'hongguo') {
+    if (metadata?.syncId && watchHistory.sourceOf(sid) === 'hongguo' && getCurrentSettings().pure_watch_mode !== true) {
       accountController.reportProgress(metadata.syncId, series, Number(vidIndex), Number(currentTime), metadata.duration)
         ?.catch(() => console.warn('[Account] 待同步进度保存失败'));
     }
@@ -3603,8 +3626,10 @@ ipcMain.handle('save-playback-position', async (event, seriesId, vidIndex, curre
 
 ipcMain.handle('get-playback-position', async (event, seriesId) => {
   const sid = String(seriesId);
-  const accountResume = accountController.takeResumePosition(sid);
-  if (accountResume) return accountResume;
+  if (getCurrentSettings().pure_watch_mode !== true) {
+    const accountResume = accountController.takeResumePosition(sid);
+    if (accountResume) return accountResume;
+  }
   const map = store.getPlayback() || {};
   return map[sid] || null;
 });
@@ -5500,6 +5525,7 @@ accountController = createAccountController({
   safeMessage: accountSafeMessage,
   hongguo,
   getSeriesRegistry: () => seriesRegistry,
+  getPlayback: () => store.getPlayback(),
   upsertSeriesRegistry,
   saveSeriesRegistry,
   navigateToPlayer,
@@ -5514,7 +5540,7 @@ ipcMain.handle('select-folder', async () => {
   return result.filePaths[0];
 });
 
-const SETTINGS_KEYS = ['root', 'name_format', 'max_concurrent', 'download_quality', 'download_metadata', 'export_text', 'auto_delete_watched', 'compat_mode', 'background_compat_transcode', 'lights_off_mode', 'tray_enabled', 'mouse_passthrough_key', 'auto_next_season', 'taste_prefer_tags', 'taste_block_tags', 'disliked_series_ids', 'fast_conversion', 'cache_next_episode', 'playback_source_order', 'playback_disabled_sources', 'picture_in_picture_mode', 'stealth_wake_region', 'show_danmaku_controls', 'app_updates_enabled', 'watch_updates_enabled', 'watch_sequels_enabled', 'watch_notifications_enabled', 'search_app_enabled', 'proxy_enabled', 'proxy_mode', 'proxy_host', 'proxy_port', 'proxy_username', 'proxy_password'];
+const SETTINGS_KEYS = ['root', 'name_format', 'max_concurrent', 'download_quality', 'download_metadata', 'export_text', 'auto_delete_watched', 'compat_mode', 'background_compat_transcode', 'lights_off_mode', 'pure_watch_mode', 'tray_enabled', 'mouse_passthrough_key', 'auto_next_season', 'taste_prefer_tags', 'taste_block_tags', 'disliked_series_ids', 'fast_conversion', 'cache_next_episode', 'playback_source_order', 'playback_disabled_sources', 'picture_in_picture_mode', 'stealth_wake_region', 'show_danmaku_controls', 'app_updates_enabled', 'watch_updates_enabled', 'watch_sequels_enabled', 'watch_notifications_enabled', 'search_app_enabled', 'proxy_enabled', 'proxy_mode', 'proxy_host', 'proxy_port', 'proxy_username', 'proxy_password'];
 
 function normalizeTextExportKinds(value) {
   return { danmaku: value?.danmaku === true, comments: value?.comments === true, reviews: value?.reviews === true };
@@ -5531,6 +5557,7 @@ function applyEditableSettings(current, incoming) {
   const source = normalizeProxySettings(incoming && typeof incoming === 'object' ? incoming : {});
   if (Object.prototype.hasOwnProperty.call(source, 'fast_conversion') && typeof source.fast_conversion !== 'boolean') throw new Error('显卡加速设置必须为开关值');
   if (Object.prototype.hasOwnProperty.call(source, 'lights_off_mode') && typeof source.lights_off_mode !== 'boolean') throw new Error('关灯模式设置必须为开关值');
+  if (Object.prototype.hasOwnProperty.call(source, 'pure_watch_mode') && typeof source.pure_watch_mode !== 'boolean') throw new Error('纯刷剧模式设置必须为开关值');
   if (Object.prototype.hasOwnProperty.call(source, 'background_compat_transcode') && typeof source.background_compat_transcode !== 'boolean') throw new Error('后台预转码设置必须为开关值');
   if (Object.prototype.hasOwnProperty.call(source, 'tray_enabled') && typeof source.tray_enabled !== 'boolean') throw new Error('托盘常驻设置必须为开关值');
   if (Object.prototype.hasOwnProperty.call(source, 'auto_next_season') && typeof source.auto_next_season !== 'boolean') throw new Error('自动检索下一季设置必须为开关值');
@@ -6162,7 +6189,7 @@ ipcMain.handle('get-storage-usage', async () => {
       series.push({
         series_id: target.series_id,
         series_title: target.series_title || entry?.series_title || '',
-        total: (entry?.episodes || []).length,
+        total: Number(entry?.total) || (entry?.episodes || []).length,
         files,
         bytes,
         merged,
