@@ -293,6 +293,15 @@ test('fetchSeriesSeasons paginates /reading/bookapi/plan/v, skips reserve cards,
             { video_data: [{ series_id: '7671966197985856536', title: '持械入宋：第一季', content_type: 1004, episode_cnt: 100, score: '8.2', rec_text: '5003万热度' }] },
             { video_data: [{ series_id: '7676706788724460568', title: '持械入宋：第二季', content_type: 1004, episode_cnt: 100 }] },
             { subscribe_items: [{ item_id: '999999999999' }] },
+            {
+              subscribe_items: [{
+                item_id_str: '7718788359488818238',
+                name: '持械入宋：第四季',
+                sub_info: '预计1月9日上线',
+                schedule_publish_time: 1799424000,
+                sub_title_list: [{ content: '580.8万人预约' }, { content: '历史' }],
+              }],
+            },
           ],
         }],
       };
@@ -315,9 +324,14 @@ test('fetchSeriesSeasons paginates /reading/bookapi/plan/v, skips reserve cards,
   assert.deepEqual(firstCall.results.map(item => item.series_title), [
     '持械入宋：第一季',
     '持械入宋：第二季',
+    '持械入宋：第四季',
     '持械入宋：第三季',
   ]);
   assert.equal(firstCall.results[0].same_series, true);
+  assert.equal(firstCall.results[2].upcoming, true);
+  assert.equal(firstCall.results[2].same_series, true);
+  assert.equal(firstCall.results[2].schedule_text, '预计1月9日上线');
+  assert.equal(firstCall.results[2].heat, '580.8万人预约');
   assert.equal(firstCall.results[0].heat, '5003万热度');
   assert.equal(requests.length, 2);
   assert.equal(requests[0].path, '/reading/bookapi/plan/v');
@@ -329,7 +343,7 @@ test('fetchSeriesSeasons paginates /reading/bookapi/plan/v, skips reserve cards,
 
   const cachedCall = await fetchSeriesSeasons('7704532495357725721', { request: mockRequest, useCache: true });
   assert.equal(cachedCall.success, true);
-  assert.equal(cachedCall.results.length, 3);
+  assert.equal(cachedCall.results.length, 4);
   assert.equal(requests.length, 2, 'cached seasons must avoid duplicate upstream requests');
 });
 
@@ -440,4 +454,99 @@ test('parseSearchPayload includes unreleased subscribe_items as upcoming preview
   assert.equal(result.results[0].schedule_text, '预计1月1日上线');
   assert.equal(result.results[0].episode_count, 0);
   assert.equal(result.results[0].heat, '1.8万人预约');
+});
+
+test('signedSearchRequest includes mainland store region headers', () => {
+  const { signedSearchRequest } = require('./app-source');
+  const signed = signedSearchRequest({
+    keyword: '公路求生榜一',
+    page: 1,
+    identity: {
+      device_id: '4025737861162000',
+      iid: '4025737861166096',
+      cdid: '11111111-2222-4333-8444-555555555555',
+    },
+  });
+  assert.equal(signed.headers['x-ss-dp'], '8662');
+  assert.equal(signed.headers['x-tt-store-region'], 'cn');
+  assert.equal(signed.headers['x-tt-store-region-src'], 'did');
+});
+
+test('parseSearchPayload extracts content_type 1007 and generic lynx_data upcoming entries', () => {
+  const result = parseSearchPayload({
+    code: 0,
+    search_tabs: [{
+      tab_type: 11,
+      has_more: false,
+      data: [
+        {
+          video_data: [{
+            content_type: 1007,
+            series_id_str: '7718788359488818238',
+            series_name: '公路求生榜一第五季',
+            sub_info: '预计1月9日上线',
+            sub_title_list: [{ content: '582.8万人预约' }],
+          }],
+        },
+        {
+          cell_name: '预约模块',
+          lynx_data: JSON.stringify({
+            subscribe_items: [{
+              item_id_str: '7718788359488818239',
+              name: '测试预告剧',
+              title_left_icon: { text: '预告' },
+            }],
+            cell_data: [{
+              video_data: [{
+                content_type: 1007,
+                series_id: '7718788359488818240',
+                video_detail: { series_title: '嵌套预告剧', sub_info: '即将上线' },
+              }],
+            }],
+          }),
+        },
+      ],
+    }],
+  });
+  assert.deepEqual(
+    result.results.map(item => [item.series_id, item.series_title, item.upcoming]),
+    [
+      ['7718788359488818238', '公路求生榜一第五季', true],
+      ['7718788359488818239', '测试预告剧', true],
+      ['7718788359488818240', '嵌套预告剧', true],
+    ],
+  );
+  assert.equal(result.results[2].schedule_text, '即将上线');
+});
+
+test('fetchSeriesSeasons reads upcoming entries across multiple payload.data blocks', async () => {
+  const { fetchSeriesSeasons, resetSeriesSeasonsState } = loadSearch();
+  resetSeriesSeasonsState();
+  const outcome = await fetchSeriesSeasons('7691938290202577944', {
+    useCache: false,
+    request: async () => ({
+      code: 0,
+      data: [
+        {
+          has_more: false,
+          cell_data: [{
+            video_data: [{ series_id: '7700477891418524696', title: '公路求生榜一第二季', content_type: 1004, episode_cnt: 172 }],
+          }],
+        },
+        {
+          has_more: false,
+          subscribe_items: [{ item_id_str: '7718788359488818238', name: '公路求生榜一第五季', sub_info: '预计1月9日上线' }],
+          cell_data: [],
+        },
+      ],
+    }),
+  });
+  assert.equal(outcome.success, true);
+  assert.deepEqual(
+    outcome.results.map(item => [item.series_id, item.series_title, Boolean(item.upcoming)]),
+    [
+      ['7700477891418524696', '公路求生榜一第二季', false],
+      ['7718788359488818238', '公路求生榜一第五季', true],
+    ],
+  );
 });
