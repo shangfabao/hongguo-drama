@@ -417,8 +417,8 @@ function getDefaultSettings() {
     watch_updates_enabled: true,
     watch_sequels_enabled: true,
     watch_notifications_enabled: false,
-    // 实验：红果 App 搜索优先；失败/空结果自动回退官网 API。
-    search_app_enabled: false,
+    // 红果 App 搜索默认优先（直连 api5-normal-lq + 国内区标识，速度快且海外稳定）；失败或空结果自动回退官网。
+    search_app_enabled: true,
     // ===== 网络代理 =====
     // proxy_enabled: 是否启用代理（关闭时忽略系统代理，直连）
     // proxy_mode:    system=跟随系统/环境变量 · custom=手动指定 · direct=强制直连
@@ -1280,6 +1280,8 @@ async function executeHongguoDownload(task, { releaseNetworkSlot } = {}) {
         return actualQuality;
       }
       const ffmpeg = resolveFfmpeg('ffmpeg');
+      // 任何路径进入统一转码前立即释放网络下载槽位（含复用在线播放缓存路径），避免编码排队阻塞后续下载。
+      releaseNetworkSlot?.();
       const notice = task.qualityNotice;
       const totalDuration = expectedDuration > 0 ? expectedDuration : Number(probed?.duration) || 0;
       let transcodeMeta = null;
@@ -2279,13 +2281,41 @@ ipcMain.handle('new-dramas-recommend', async (_event, options) => {
   if (proxyStartupFallback) return { success: false, error: '网络代理配置无效，请先在设置中修复或明确关闭代理。', items: [], page: 1, hasMore: false };
   return require('./src/native/hongguo-new-dramas').fetchNewDramaRecommendations(options);
 });
-ipcMain.handle('new-dramas-calendar', async (_event, options) => {
+ipcMain.handle('new-dramas-calendar', async (event, options) => {
   if (proxyStartupFallback) return { success: false, error: '网络代理配置无效，请先在设置中修复或明确关闭代理。', todayKey: '', days: [], unscheduled: [] };
-  return require('./src/native/hongguo-new-dramas').fetchNewDramaCalendar(options);
+  const accountReadJson = typeof accountController !== 'undefined' && typeof accountController?.readSignedJson === 'function'
+    ? (apiPath, params, opts) => accountController.readSignedJson(apiPath, params, opts)
+    : null;
+  const opts = options && typeof options === 'object' ? { ...options } : {};
+  const requestId = opts.requestId;
+  const wantProgressive = opts.progressive === true && event?.sender && typeof event.sender.send === 'function';
+  const onUpdate = wantProgressive
+    ? (payload) => {
+        try {
+          if (!event.sender.isDestroyed()) {
+            event.sender.send('new-dramas-calendar-update', { ...payload, requestId });
+          }
+        } catch {}
+      }
+    : null;
+  return require('./src/native/hongguo-new-dramas').fetchNewDramaCalendar({
+    ...opts,
+    progressive: wantProgressive,
+    ...(onUpdate ? { onUpdate } : {}),
+    accountReadJson,
+  });
 });
 ipcMain.handle('new-dramas-reservations', async (_event, options) => {
   if (proxyStartupFallback) return { success: false, error: '网络代理配置无效，请先在设置中修复或明确关闭代理。', items: [], page: 1, hasMore: false };
-  return require('./src/native/hongguo-new-dramas').fetchNewDramaReservations(options);
+  const accountReadJson = typeof accountController !== 'undefined' && typeof accountController?.readSignedJson === 'function'
+    ? (apiPath, params, opts) => accountController.readSignedJson(apiPath, params, opts)
+    : null;
+  return require('./src/native/hongguo-new-dramas').fetchNewDramaReservations({ ...(options || {}), accountReadJson });
+});
+ipcMain.handle('new-dramas-prewarm', async () => {
+  if (proxyStartupFallback) return { success: false };
+  const ready = await require('./src/native/hongguo-new-dramas').prewarmNewDramasDevice();
+  return { success: Boolean(ready) };
 });
 
 const normalizeSearchTitle = value => String(value || '').normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
@@ -2409,7 +2439,7 @@ async function searchAtSourcePage(keyword, options = {}) {
     throw new Error('该搜索通道不支持加载更多，请重新搜索');
   }
   const webInCooldown = Date.now() < webSearchCooldownUntil;
-  const appEnabled = (options?.appSearch === true || (options?.appSearch !== false && getCurrentSettings().search_app_enabled === true))
+  const appEnabled = (options?.appSearch === true || (options?.appSearch !== false && getCurrentSettings().search_app_enabled !== false))
     && Date.now() >= appSearchCooldownUntil;
   const preferAppDuringWebCooldown = !appEnabled && options?.appSearch !== false
     && webInCooldown && Date.now() >= appSearchCooldownUntil;
@@ -2470,45 +2500,57 @@ async function searchAtSourcePage(keyword, options = {}) {
       }
     }
     let appSupplement = 0;
-    if (!appEnabled && options?.appSearch !== false && options?.fuzzy !== false
-      && !hasTitleMatch(results) && Date.now() >= appSearchCooldownUntil) {
-      const appDeadline = Math.min(deadline || Date.now() + 8000, Date.now() + 8000);
-      if (appDeadline - Date.now() < 1000) {
+    const needsAppSupplement = !appEnabled && options?.appSearch !== false && options?.fuzzy !== false
+      && !hasTitleMatch(results) && Date.now() >= appSearchCooldownUntil;
+    // 官网没有精确标题匹配（常见于当天刚上线、搜索索引未同步），用 App 上新列表补搜。
+    // 当官网无标题匹配时，App 补搜与上新补搜并行发出，避免串行叠加超时。
+    const needsNewRelease = options?.fuzzy !== false && searchQuery.length >= 2 && !hasExactTitleMatch(results);
+
+    const runAppSupplement = async () => {
+      if (!needsAppSupplement) return [];
+      const appDeadline = Math.min(deadline || Date.now() + 4500, Date.now() + 4500);
+      if (appDeadline - Date.now() < 900) {
         appFallbackError = '搜索时间预算已用完';
-      } else try {
+        return [];
+      }
+      try {
         const app = await require('./src/native/hongguo-app-search').searchApp(keyword, { page: 1, deadline: appDeadline });
         appSearchCooldownUntil = 0;
-        const merged = new Map(results.map(item => [String(item.series_id), item]));
-        for (const item of app.results) {
-          if (!hasTitleMatch([item])) continue;
-          const id = String(item.series_id);
-          if (!merged.has(id)) merged.set(id, { ...item, app_search: true });
-          appSupplement++;
-        }
-        results = [...merged.values()];
-        if (!appSupplement) appFallbackError = 'App 搜索没有标题匹配';
+        const matched = app.results.filter(item => hasTitleMatch([item]));
+        if (!matched.length) appFallbackError = 'App 搜索没有标题匹配';
+        return matched;
       } catch (error) {
         appSearchCooldownUntil = Date.now() + APP_SEARCH_COOLDOWN_MS;
         appFallbackError = error?.message || 'App 搜索不可用';
         console.warn('[Search] 官网无标题匹配后的 App 补充搜索失败:', appFallbackError);
+        return [];
       }
-    }
-    // 官网没有标题匹配（常见于当天刚上线、搜索索引未同步），用 App 上新列表补搜。
-    // 短剧名还要排除“老剧名包含新剧名”的遮蔽，例如搜「接班」只返回《接班人的考题》。
-    // Any non-exact result can be an older title that merely contains the query.
-    // For longer titles, a "contains" match previously suppressed the new-release
-    // lookup even when the exact new drama existed.
-    const needsNewRelease = searchQuery.length >= 2 && !hasExactTitleMatch(results);
-    let newRelease = { results: [], checked: false, error: '' };
-    if (options?.fuzzy !== false && needsNewRelease) {
-      // When the website already has usable results, give the App supplement a
-      // short additive budget instead of blocking the whole search for 8 seconds.
+    };
+
+    const runNewReleaseSupplement = async () => {
+      if (!needsNewRelease) return { results: [], checked: false, error: '' };
+      // 官网已有标题命中时仅给较短机会性预算（缓存命中 0ms），避免搜系列/老剧每次串行卡满 2.5s。
+      const additiveBudgetMs = hasTitleMatch(results) ? 1500 : 2500;
       const supplementDeadline = results.length
-        ? Math.min(deadline || Date.now() + 2500, Date.now() + 2500)
+        ? Math.min(deadline || Date.now() + additiveBudgetMs, Date.now() + additiveBudgetMs)
         : deadline;
-      newRelease = await searchNewReleasesForSearch(keyword, { deadline: supplementDeadline });
-      if (newRelease.results.length) results = mergeNewReleases(results, newRelease.results);
+      return searchNewReleasesForSearch(keyword, { deadline: supplementDeadline });
+    };
+
+    const [appMatched, newRelease] = await Promise.all([
+      runAppSupplement(),
+      runNewReleaseSupplement(),
+    ]);
+    if (appMatched.length) {
+      const merged = new Map(results.map(item => [String(item.series_id), item]));
+      for (const item of appMatched) {
+        const id = String(item.series_id);
+        if (!merged.has(id)) merged.set(id, { ...item, app_search: true });
+        appSupplement++;
+      }
+      results = [...merged.values()];
     }
+    if (newRelease.results.length) results = mergeNewReleases(results, newRelease.results);
     const relaxedQuery = attempted.join('、');
     const meta = {
       total: response.total,
@@ -2526,7 +2568,8 @@ async function searchAtSourcePage(keyword, options = {}) {
     const webMeta = { ...meta, channel: 'web', cursor: { page: response.page, nextPage: response.nextPage || null }, hasMore: !!response.hasMore };
     const supplementalErrors = [
       ...fuzzyErrors,
-      ...(newRelease.error || (newRelease.checked && newRelease.partial)
+      // 已有正常搜索结果时，机会性 App 上新补搜超时不再向上层抛刺眼的错误横幅；仅无结果时如实报错。
+      ...(!results.length && (newRelease.error || (newRelease.checked && newRelease.partial))
         ? [newRelease.error || 'App 上新目录只读取到部分分类'] : []),
     ];
     if (supplementalErrors.length && !results.length) {
@@ -2626,8 +2669,11 @@ ipcMain.handle('search-series', async (event, keyword, options = {}) => {
     const newDramas = source === 'hongguo' && options?.appSearch !== false && !proxyStartupFallback
       ? require('./src/native/hongguo-new-dramas')
       : null;
+    const accountReadJson = typeof accountController !== 'undefined' && typeof accountController?.readSignedJson === 'function'
+      ? (apiPath, params, opts) => accountController.readSignedJson(apiPath, params, opts)
+      : null;
     const supplementUpcoming = typeof newDramas?.searchUpcomingReservations === 'function'
-      ? (kw, opts) => newDramas.searchUpcomingReservations(kw, opts)
+      ? (kw, opts) => newDramas.searchUpcomingReservations(kw, { ...(opts || {}), accountReadJson })
       : null;
     return await seriesSearch.searchSeries(
       keyword,
@@ -8215,8 +8261,14 @@ ipcMain.handle('save-video-screenshot', async (_event, payload) => {
 });
 ipcMain.handle('hide-to-tray', () => desktopUx.hideToTray());
 ipcMain.handle('search-suggest', async (_event, keyword) => {
-  try { return await fetchSearchSuggest(keyword); }
-  catch { return { success: true, items: [] }; }
+  try {
+    const accountReadJson = typeof accountController !== 'undefined' && typeof accountController?.readSignedJson === 'function'
+      ? (apiPath, params, opts) => accountController.readSignedJson(apiPath, params, opts)
+      : null;
+    return await fetchSearchSuggest(keyword, { accountReadJson });
+  } catch {
+    return { success: true, items: [] };
+  }
 });
 ipcMain.handle('resolve-share-link', async (_event, text) => {
   try { return await resolveShareLink(text); }
