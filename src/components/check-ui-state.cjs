@@ -2345,13 +2345,15 @@ async function mount(file, api, props = {}, storage = null, options = {}) {
         const out = [];
         const walk = n => {
           if (!n || typeof n !== 'object') return;
-          if (n.type === 'li' && n.props?.className === 'official-favorite-item') out.push(n);
+          if (n.type === 'li' && n.props?.className === 'account-drama-card') out.push(n);
           n.children?.forEach(walk);
         };
         walk(panel());
         return out.length;
       };
-      assert.equal(countRows(), 20, 'My Follows initially renders 20 rows');
+      const gridNode = ui.nodes().find(n => n.type === 'ul' && n.props?.className === 'account-drama-grid');
+      assert.ok(gridNode, 'My Follows must render inside responsive .account-drama-grid');
+      assert.equal(countRows(), 20, 'My Follows initially renders 20 cards');
       assert.ok(ui.text().includes('追更短剧1'));
       assert.ok(!ui.text().includes('追更短剧25'));
 
@@ -2364,7 +2366,7 @@ async function mount(file, api, props = {}, storage = null, options = {}) {
       assert.ok(ui.text().includes('追更短剧25'));
 
       // 播放第一条
-      const openBtn = ui.nodes().find(n => n.type === 'button' && n.props?.className === 'official-favorite-open');
+      const openBtn = ui.nodes().find(n => n.type === 'button' && n.props?.className === 'account-drama-card-open');
       await openBtn.props.onClick();
       await ui.flush();
       assert.equal(played[0], currentFollows[0].series_id);
@@ -2383,6 +2385,88 @@ async function mount(file, api, props = {}, storage = null, options = {}) {
       await ui.flush();
       assert.equal(countRows(), 24);
       assert.ok(ui.text().includes('已取消追更《追更短剧1》'));
+    } finally { ui.unmount(); }
+  });
+
+  await test('AccountManagement My Reservations tab uses responsive 4-column card grid for both upcoming and online views', async () => {
+    const css = fs.readFileSync(path.join(__dirname, 'AccountManagement.css'), 'utf8');
+    assert.match(css, /\.account-drama-grid[\s\S]*grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/);
+    assert.match(css, /\.account-drama-card-actions\s*\{[^}]*flex-wrap:\s*wrap/);
+    assert.match(css, /@container\s+account-workspace\s+\(min-width:\s*1060px\)[\s\S]*repeat\(4,\s*minmax\(0,\s*1fr\)\)/);
+    const upcoming = Array.from({ length: 4 }, (_, i) => ({
+      series_id: `870000000000000000${i + 1}`,
+      reservationId: `res-u-${i + 1}`,
+      series_title: `待上线预约剧${i + 1}`,
+      cover: '',
+      intro: `待上线简介${i + 1}`,
+      note: '预计明日上线',
+      publishAt: 1799000000000,
+    }));
+    const online = Array.from({ length: 8 }, (_, i) => ({
+      series_id: `880000000000000000${i + 1}`,
+      reservationId: `res-o-${i + 1}`,
+      series_title: `已上线预约剧${i + 1}`,
+      cover: '',
+      intro: `已上线简介${i + 1}`,
+      total: 60 + i,
+      publishAt: 1798700000000,
+    }));
+    const played = [];
+    const deleted = [];
+    const ui = await mount('AccountManagement', {
+      getAccountStatus: async () => ({ success: true, signedIn: true, account: { id: '42', nickname: '测试账号' } }),
+      getAccountHistory: async () => ({ success: true, signedIn: true, results: [] }),
+      getAccountReservations: async ({ online: isOnline }) => ({
+        success: true, signedIn: true, items: isOnline ? [...online] : [...upcoming], hasMore: false, nextOffset: isOnline ? online.length : upcoming.length, onlineTotal: online.length,
+      }),
+      deleteAccountReservations: async ids => {
+        deleted.push(ids);
+        return { success: true };
+      },
+      setSeriesReservation: async payload => {
+        deleted.push(payload);
+        return { success: true };
+      },
+      playAccountFavorite: async id => {
+        played.push(id);
+        return { success: true };
+      },
+    });
+    try {
+      await ui.flush();
+      ui.button('我的预约').props.onClick();
+      await ui.flush();
+      const panel = () => ui.find(n => n.props?.id === 'account-reservations-panel');
+      const cardsInPanel = () => {
+        const out = [];
+        const walk = n => {
+          if (!n || typeof n !== 'object') return;
+          if (n.type === 'li' && n.props?.className === 'account-drama-card') out.push(n);
+          n.children?.forEach(walk);
+        };
+        walk(panel());
+        return out;
+      };
+      assert.equal(cardsInPanel().length, 4, 'upcoming view renders 4 cards');
+
+      // 切换到已上线视图
+      ui.button('已上线').props.onClick();
+      await ui.flush();
+      assert.equal(cardsInPanel().length, 8, 'online view renders 8 cards');
+
+      // 已上线卡片可一键播放与删除记录
+      const playBtn = ui.nodes().find(n => n.type === 'button' && n.props?.className?.includes('account-drama-btn-play'));
+      assert.ok(playBtn, 'online reservation card must render compact Play button');
+      await playBtn.props.onClick();
+      await ui.flush();
+      assert.equal(played[0], online[0].series_id);
+
+      const delBtn = ui.nodes().find(n => n.type === 'button' && n.children?.join('').includes('删除记录'));
+      assert.ok(delBtn);
+      await delBtn.props.onClick();
+      await ui.flush();
+      assert.deepEqual([...deleted[0]], [online[0].reservationId]);
+      assert.equal(cardsInPanel().length, 7);
     } finally { ui.unmount(); }
   });
 
@@ -2736,6 +2820,105 @@ async function mount(file, api, props = {}, storage = null, options = {}) {
       await ui4.flush();
       assert.ok(ui4.text().includes('恢复剧1'), 'corrupted SWR snapshot must self-heal and load fresh data');
     } finally { ui4.unmount(); }
+  });
+
+  await test('sidebar Module Center button navigates to Settings and smoothly focuses #module-center-card from any page or repeatedly on Settings', async () => {
+    const app = await mount('../App', {
+      getAppInfo: async () => ({ version: '10.7.5' }),
+      getSettings: async () => ({ disabled_modules: [], module_preset: 'full' }),
+      getWindowLayout: async () => 'landscape',
+      getAlwaysOnTop: async () => false,
+    });
+    try {
+      await app.flush();
+      const btn = app.button('模块中心');
+      assert.ok(btn, 'sidebar footer must render Module Center button');
+      assert.equal(btn.props.title, '模块中心');
+      assert.equal(btn.props['aria-label'], '跳转功能模块中心');
+
+      // 1) Click from another page (default browse) -> navigates to settings and sets moduleCenterFocus = 1
+      btn.props.onClick();
+      await app.flush();
+      const settingsMain = app.find(n => n.type === 'main' && n.props?.['data-page'] === 'settings');
+      assert.ok(settingsMain && settingsMain.props.hidden === false, 'clicking Module Center must open Settings page');
+      const settingsEl = app.find(n => n.props && typeof n.props.moduleCenterFocus === 'number');
+      assert.equal(settingsEl?.props?.moduleCenterFocus, 1);
+
+      // 2) Click again while already on Settings -> increments moduleCenterFocus = 2
+      app.button('模块中心').props.onClick();
+      await app.flush();
+      const settingsEl2 = app.find(n => n.props && typeof n.props.moduleCenterFocus === 'number');
+      assert.equal(settingsEl2?.props?.moduleCenterFocus, 2);
+    } finally { app.unmount(); }
+
+    // Verify SettingsPage scrolls #module-center-card into view on each moduleCenterFocus increment while preserving #playback-settings-card
+    const moduleScrolls = [];
+    const playbackScrolls = [];
+    const ui = await mount('Settings', {
+      getSettings: async () => ({ disabled_modules: [], module_preset: 'full', cache_next_episode: true }),
+      getCacheStatus: async () => ({ success: true, totalBytes: 0, totalFiles: 0, categories: [] }),
+    }, { active: true, moduleCenterFocus: 0, playbackSettingsFocus: 0 });
+    try {
+      await ui.flush();
+      const modCard = ui.find(n => n.type === 'section' && n.props?.id === 'module-center-card');
+      const playCard = ui.find(n => n.type === 'fieldset' && n.props?.id === 'playback-settings-card');
+      assert.ok(modCard, '#module-center-card anchor must exist');
+      assert.ok(playCard, '#playback-settings-card anchor must remain intact');
+      modCard.props.ref.current = { scrollIntoView: (opts) => moduleScrolls.push(opts) };
+      playCard.props.ref.current = { scrollIntoView: (opts) => playbackScrolls.push(opts) };
+
+      ui.setProps({ active: true, moduleCenterFocus: 1, playbackSettingsFocus: 0 });
+      ui.advanceTimers(16);
+      await ui.flush();
+      assert.equal(moduleScrolls.length, 1);
+      assert.equal(moduleScrolls[0].behavior, 'smooth');
+      assert.equal(moduleScrolls[0].block, 'start');
+      assert.ok(ui.find(n => n.props?.id === 'module-center-card').props.className.includes('settings-card-focused'));
+
+      // Repeated trigger while already on Settings must scroll again
+      ui.setProps({ active: true, moduleCenterFocus: 2, playbackSettingsFocus: 0 });
+      ui.advanceTimers(16);
+      await ui.flush();
+      assert.equal(moduleScrolls.length, 2);
+
+      // Existing playbackSettingsFocus jump must still work independently
+      ui.setProps({ active: true, moduleCenterFocus: 2, playbackSettingsFocus: 1 });
+      ui.advanceTimers(16);
+      await ui.flush();
+      assert.equal(playbackScrolls.length, 1);
+      assert.equal(playbackScrolls[0].behavior, 'smooth');
+      assert.equal(playbackScrolls[0].block, 'start');
+    } finally { ui.unmount(); }
+
+    // Regression for cross-page rAF race: Settings previously visited (settings !== null), left (active: false),
+    // then re-entered with active: true + moduleCenterFocus: 1 where refreshSettings() replaces settings object before rAF fires
+    const raceScrolls = [];
+    let settingsFetchCount = 0;
+    const raceUi = await mount('Settings', {
+      getSettings: async () => {
+        settingsFetchCount += 1;
+        return { disabled_modules: [], module_preset: 'full', cache_next_episode: true, _rev: settingsFetchCount };
+      },
+      getCacheStatus: async () => ({ success: true, totalBytes: 0, totalFiles: 0, categories: [] }),
+    }, { active: true, moduleCenterFocus: 0, playbackSettingsFocus: 0 });
+    try {
+      await raceUi.flush();
+      assert.equal(settingsFetchCount, 1);
+      // Leave Settings page (active -> false) while keeping mounted settings state
+      raceUi.setProps({ active: false, moduleCenterFocus: 0, playbackSettingsFocus: 0 });
+      await raceUi.flush();
+      const raceCard = raceUi.find(n => n.type === 'section' && n.props?.id === 'module-center-card');
+      assert.ok(raceCard);
+      raceCard.props.ref.current = { scrollIntoView: (opts) => raceScrolls.push(opts) };
+
+      // Re-enter Settings via sidebar Module Center button: flush microtasks FIRST so refreshSettings() replaces settings object before rAF fires
+      raceUi.setProps({ active: true, moduleCenterFocus: 1, playbackSettingsFocus: 0 });
+      await raceUi.flush();
+      assert.equal(settingsFetchCount, 2, 're-entering Settings must have replaced settings object via refreshSettings');
+      raceUi.advanceTimers(16);
+      await raceUi.flush();
+      assert.equal(raceScrolls.length, 1, 'refreshSettings replacing settings object before rAF must NOT swallow scrollIntoView');
+    } finally { raceUi.unmount(); }
   });
 
   process.exitCode = failures ? 1 : 0;

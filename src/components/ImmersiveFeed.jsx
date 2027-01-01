@@ -1,4 +1,5 @@
-import { getLanguage, t, useLanguage, formatCompactCount } from '../i18n';
+import { getLanguage, t, tc as rawTc, useLanguage, formatCompactCount } from '../i18n';
+const tc = v => (typeof rawTc === 'function' ? rawTc(v) : v);
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Player from './Player';
 import useMediaSources from './useMediaSources';
@@ -17,6 +18,8 @@ import {
 } from './immersiveFeedModel.mjs';
 import { Bookmark, Download, Film, Heart, Maximize2, MessageSquare, Minimize2, RefreshCw, Search, Share2, Sparkles, X } from './icons';
 import { applyTasteFilter } from './tasteFilter.mjs';
+import * as moduleCtx from '../moduleContext';
+const useModuleEnabled = id => (typeof moduleCtx?.useModuleEnabled === 'function' ? moduleCtx.useModuleEnabled(id) : true);
 import { SHORTCUT_ACTIONS, readShortcuts, shortcutKey } from '../shortcuts';
 import './ImmersiveFeed.css';
 
@@ -77,6 +80,7 @@ const formatCommentDate = value => {
 
 export default function ImmersiveFeed({ active = true, target, onNavigate, onTargetChange, onStageChange }) {
   useLanguage();
+  const discoverEnabled = useModuleEnabled('discover_browse');
   const { revision } = useMediaSources();
   const [catalogChannel] = useState(readCatalogChannel);
   const [category, setCategory] = useState('hot-drama');
@@ -118,6 +122,8 @@ export default function ImmersiveFeed({ active = true, target, onNavigate, onTar
   const [searchResults, setSearchResults] = useState([]);
   const [searchSearched, setSearchSearched] = useState(false);
   const [pinnedItem, setPinnedItem] = useState(null);
+  const [seasonOverride, setSeasonOverride] = useState(null);
+  const [switchingSeasonId, setSwitchingSeasonId] = useState('');
   const listController = useRef(null);
   const playController = useRef(null);
   const searchController = useRef(null);
@@ -146,7 +152,7 @@ export default function ImmersiveFeed({ active = true, target, onNavigate, onTar
     const offset = ((guessSeed % items.length) + items.length) % items.length;
     return [...items.slice(offset), ...items.slice(0, offset)];
   }, [guessSeed, items, tab]);
-  const visibleItems = useMemo(() => {
+  const baseVisibleItems = useMemo(() => {
     const base = filterHiddenItems(tab === 'follow' ? followedItems : orderedItems, hiddenIds);
     const filtered = tab === 'follow' ? base : applyTasteFilter(base, tastePrefs);
     if (pinnedItem && !filtered.some(item => item.series_id === pinnedItem.series_id)) {
@@ -154,6 +160,19 @@ export default function ImmersiveFeed({ active = true, target, onNavigate, onTar
     }
     return filtered;
   }, [followedItems, hiddenIds, orderedItems, pinnedItem, tab, tastePrefs]);
+  const visibleItems = useMemo(() => {
+    if (!seasonOverride?.item?.series_id) return baseVisibleItems;
+    if (baseVisibleItems.some(item => item.series_id === seasonOverride.item.series_id)) {
+      return baseVisibleItems;
+    }
+    const anchorIdx = baseVisibleItems.findIndex(item => item.series_id === seasonOverride.anchorId);
+    if (anchorIdx >= 0) {
+      const next = baseVisibleItems.slice();
+      next[anchorIdx] = seasonOverride.item;
+      return next;
+    }
+    return [seasonOverride.item, ...baseVisibleItems];
+  }, [baseVisibleItems, seasonOverride]);
   const currentIndex = playing ? visibleItems.findIndex(item => item.series_id === target?.seriesId) : -1;
   const selected = visibleItems[currentIndex >= 0 ? currentIndex : index] || null;
   const favorite = !!selected && library.items.some(item => item.id === selected.series_id && item.favorite);
@@ -256,6 +275,7 @@ export default function ImmersiveFeed({ active = true, target, onNavigate, onTar
     playController.current?.abort();
     switchLock.current = false;
     autoStartKey.current = '';
+    setSwitchingSeasonId('');
     setResolving(false);
     setPlaying(false);
     setPlaybackState(null);
@@ -297,6 +317,8 @@ export default function ImmersiveFeed({ active = true, target, onNavigate, onTar
       autoStartKey.current = '';
       playController.current?.abort();
       switchLock.current = false;
+      setSwitchingSeasonId('');
+      setSeasonOverride(null);
       setResolving(false);
       setPlaying(false);
       setPlaybackState(null);
@@ -373,6 +395,7 @@ export default function ImmersiveFeed({ active = true, target, onNavigate, onTar
     playController.current?.abort();
     const controller = new AbortController();
     playController.current = controller;
+    setSwitchingSeasonId('');
     setResolving(true);
     setError('');
     setCommentsOpen(false);
@@ -405,6 +428,69 @@ export default function ImmersiveFeed({ active = true, target, onNavigate, onTar
     autoStartKey.current = key;
     startItem(selected, index);
   }, [active, category, index, loading, playing, resolving, selected, startItem, tab]);
+
+  const switchToSeason = useCallback(async (seasonItem) => {
+    const targetId = String(seasonItem?.series_id || '').trim();
+    if (!targetId) return false;
+    if (seasonItem?.upcoming) {
+      setNotice(t('该季尚未上线，暂不可播放'));
+      return false;
+    }
+    if (selected && targetId === String(selected.series_id)) return false;
+    switchLock.current = true;
+    playController.current?.abort();
+    const controller = new AbortController();
+    playController.current = controller;
+    setSwitchingSeasonId(targetId);
+    setResolving(true);
+    setError('');
+    const nextItem = {
+      series_id: targetId,
+      series_title: String(seasonItem?.series_title || '').trim() || selected?.series_title || targetId,
+      cover: seasonItem?.cover || selected?.cover || '',
+      episode_count: Number(seasonItem?.episode_count || seasonItem?.total || 0) || 0,
+      ...(Array.isArray(seasonItem?.tags) ? { tags: seasonItem.tags } : {}),
+    };
+    try {
+      const playback = await playRecommendedDrama(window.electronAPI, nextItem, { signal: controller.signal, navigate: false });
+      controller.signal.throwIfAborted();
+      if (playController.current !== controller) return false;
+      const existingBaseIndex = baseVisibleItems.findIndex(item => item.series_id === targetId);
+      let nextIndex = index;
+      if (existingBaseIndex >= 0) {
+        setSeasonOverride(null);
+        nextIndex = existingBaseIndex;
+      } else if (pinnedItem && selected?.series_id === pinnedItem.series_id) {
+        setSeasonOverride(null);
+        setPinnedItem(nextItem);
+        nextIndex = 0;
+      } else {
+        const anchorId = seasonOverride?.item?.series_id === selected?.series_id
+          ? seasonOverride.anchorId
+          : String(selected?.series_id || '');
+        const anchorIndex = baseVisibleItems.findIndex(item => item.series_id === anchorId);
+        setSeasonOverride({ anchorId, item: nextItem });
+        nextIndex = anchorIndex >= 0 ? anchorIndex : 0;
+      }
+      onTargetChange?.(playback);
+      setIndex(nextIndex);
+      setPlaybackState({ currentIndex: playback.vidIndex, total: nextItem.episode_count || 0, episodeId: '' });
+      setPlaying(true);
+      setNotice(t('已切换至《{0}》', [nextItem.series_title]));
+      return true;
+    } catch (cause) {
+      if (!controller.signal.aborted) {
+        setError(summarizeImmersiveError(cause?.message));
+      }
+      return false;
+    } finally {
+      if (playController.current === controller) {
+        setSwitchingSeasonId('');
+        setResolving(false);
+        switchLock.current = false;
+      }
+    }
+  }, [baseVisibleItems, index, onTargetChange, pinnedItem, seasonOverride, selected]);
 
   const moveBy = useCallback(async delta => {
     if (resolving || visibleItems.length < 2) return;
@@ -481,6 +567,8 @@ export default function ImmersiveFeed({ active = true, target, onNavigate, onTar
   }, [index, resolving, revealChrome, startItem, visibleItems]);
   const refreshFeed = useCallback(() => {
     setPinnedItem(null);
+    setSeasonOverride(null);
+    setSwitchingSeasonId('');
     if (tab !== 'follow') {
       loadList(true);
       return;
@@ -582,6 +670,8 @@ export default function ImmersiveFeed({ active = true, target, onNavigate, onTar
   const switchTab = next => {
     setSearchOpen(false);
     setPinnedItem(null);
+    setSeasonOverride(null);
+    setSwitchingSeasonId('');
     if (next === 'follow') {
       if (tab === 'follow') return;
       autoStartKey.current = '';
@@ -656,9 +746,10 @@ export default function ImmersiveFeed({ active = true, target, onNavigate, onTar
   const playSearchResult = async item => {
     if (!item) return;
     setSearchOpen(false);
-    const existingIndex = visibleItems.findIndex(row => row.series_id === item.series_id);
+    setSeasonOverride(null);
+    const existingIndex = baseVisibleItems.findIndex(row => row.series_id === item.series_id);
     if (existingIndex >= 0) {
-      await startItem(visibleItems[existingIndex], existingIndex, { force: true });
+      await startItem(baseVisibleItems[existingIndex], existingIndex, { force: true });
       return;
     }
     setPinnedItem(item);
@@ -770,6 +861,9 @@ export default function ImmersiveFeed({ active = true, target, onNavigate, onTar
     const nextIndex = Math.min(index, Math.max(0, nextItems.length - 1));
     const nextItem = nextItems[nextIndex];
     if (nextItem && playing && !await startItem(nextItem, nextIndex)) return;
+    if (seasonOverride?.item?.series_id === id || seasonOverride?.anchorId === id) {
+      setSeasonOverride(null);
+    }
     setHiddenIds(nextHidden);
     writeHiddenIds(nextHidden);
     window.electronAPI?.dislikeSeries?.(id, true).catch(() => {});
@@ -853,6 +947,7 @@ export default function ImmersiveFeed({ active = true, target, onNavigate, onTar
         episodesOpen={false} setEpisodesOpen={noop}
         episodeNavigatorRef={episodeNavigatorRef}
         seriesLocked={lockSeries} onToggleSeriesLock={toggleSeriesLock}
+        onSelectSeason={switchToSeason} switchingSeasonId={switchingSeasonId}
         onImmersiveEpisodeEnded={handleImmersiveEpisodeEnded}
         onNavigate={onNavigate} onPlaybackStateChange={setPlaybackState} onPlaybackPausedChange={handlePlaybackPausedChange}
         onPlaybackTransitionChange={handlePlaybackTransitionChange} onHoldSpeedChange={setHoldSpeedActive} />
@@ -870,7 +965,7 @@ export default function ImmersiveFeed({ active = true, target, onNavigate, onTar
                 title={t('查看评分与剧评')}
                 onClick={() => openDrawer('details')}
               >
-                <strong>{selected.series_title}</strong>
+                <strong>{tc(selected.series_title)}</strong>
               </button>
             ) : (
               <strong>{t('沉浸刷剧')}</strong>
@@ -935,14 +1030,14 @@ export default function ImmersiveFeed({ active = true, target, onNavigate, onTar
                 <button key={item.series_id} type="button" className="immersive-search-item" onClick={() => playSearchResult(item)}>
                   {item.cover ? <img src={item.cover} alt="" /> : <span className="immersive-search-thumb-fallback"><Film size={16} /></span>}
                   <span className="immersive-search-item-meta">
-                    <strong>{item.series_title}</strong>
-                    <small>{item.episode_count > 0 ? t('{0} 集', [item.episode_count]) : (item.intro || item.series_intro || '')}</small>
+                    <strong>{tc(item.series_title)}</strong>
+                    <small>{item.episode_count > 0 ? t('{0} 集', [item.episode_count]) : tc(item.intro || item.series_intro || '')}</small>
                   </span>
                 </button>
               ))}
             </div>
           )}
-          {onNavigate && (
+          {onNavigate && discoverEnabled && (
             <div className="immersive-search-foot">
               <button type="button" className="immersive-search-full-link" onClick={() => { setSearchOpen(false); onNavigate('browse'); }}>
                 {t('前往完整搜索页')}
@@ -1008,7 +1103,7 @@ export default function ImmersiveFeed({ active = true, target, onNavigate, onTar
               title={t('点击查看评分与剧评')}
               onClick={() => openDrawer('details')}
             >
-              <strong>{selected.series_title}</strong>
+              <strong>{tc(selected.series_title)}</strong>
             </button>
             <span>{tab === 'ranking' && selected.series_id !== pinnedItem?.series_id ? t('榜单第 {0} 名', [index + 1]) : t('第 {0} / {1} 部', [index + 1, visibleItems.length])}</span>
           </p>
@@ -1055,7 +1150,7 @@ export default function ImmersiveFeed({ active = true, target, onNavigate, onTar
           <div className="immersive-detail-hero">
             {selected.cover && <img className="immersive-detail-cover" src={selected.cover} alt="" referrerPolicy="no-referrer" />}
             <div className="immersive-detail-summary">
-              <h3>{selected.series_title}</h3>
+              <h3>{tc(selected.series_title)}</h3>
               <div className="immersive-detail-metrics">
                 {seriesRating != null && (
                   <span className="immersive-detail-score">
@@ -1068,12 +1163,12 @@ export default function ImmersiveFeed({ active = true, target, onNavigate, onTar
               </div>
               {!!selected.tags?.length && (
                 <div className="immersive-detail-tags">
-                  {selected.tags.slice(0, 6).map(tag => <span key={tag}>{t(tag)}</span>)}
+                  {selected.tags.slice(0, 6).map(tag => <span key={tag}>{tc(t(tag))}</span>)}
                 </div>
               )}
             </div>
           </div>
-          {selectedIntro && <p className="immersive-detail-intro">{selectedIntro}</p>}
+          {selectedIntro && <p className="immersive-detail-intro">{tc(selectedIntro)}</p>}
           <div className="immersive-detail-section-head">
             <strong>{t('剧评')}{seriesReviewTotal > 0 ? ` · ${formatCount(seriesReviewTotal)}` : ''}</strong>
           </div>
@@ -1094,7 +1189,7 @@ export default function ImmersiveFeed({ active = true, target, onNavigate, onTar
                   <strong>{author}{rating != null ? ` · ${rating}${t('分')}` : ''}</strong>
                   {likes != null && <span><Heart size={14} />{formatCount(likes)}</span>}
                 </div>
-                <p>{item.content}</p>
+                <p>{tc(item.content)}</p>
                 <small>{formatCommentDate(item.created_at)}{item.reply_count > 0 ? ` · ${t('回复 {0}', [item.reply_count])}` : ''}</small>
               </div>
             </article>;
@@ -1116,7 +1211,7 @@ export default function ImmersiveFeed({ active = true, target, onNavigate, onTar
             <span className="immersive-comment-avatar" aria-hidden="true">{author.slice(0, 1)}</span>
             <div>
               <div className="immersive-comment-meta"><strong>{author}</strong>{likes != null && <span><Heart size={14} />{formatCount(likes)}</span>}</div>
-              <p>{item.content}</p>
+              <p>{tc(item.content)}</p>
               <small>{formatCommentDate(item.created_at)}{item.reply_count > 0 ? ` · ${t('回复 {0}', [item.reply_count])}` : ''}</small>
             </div>
           </article>;

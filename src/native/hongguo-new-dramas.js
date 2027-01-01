@@ -26,6 +26,38 @@ const WEB_RANK_ATTEMPT_TIMEOUT_MS = 6000;
 const WEB_RANK_PAGE_SIZE = 20;
 const WEB_RANK_MAX_CATEGORY_PAGES = 5;
 const CALENDAR_CONCURRENCY = 14;
+const API5_MAX_CONCURRENCY = 16;
+
+function createConcurrencyLimiter(maxConcurrent = API5_MAX_CONCURRENCY) {
+  const limit = Math.max(1, Number(maxConcurrent) || API5_MAX_CONCURRENCY);
+  let active = 0;
+  const queue = [];
+  const next = () => {
+    while (active < limit && queue.length > 0) {
+      const task = queue.shift();
+      active += 1;
+      Promise.resolve()
+        .then(task.fn)
+        .then(task.resolve, task.reject)
+        .finally(() => {
+          active -= 1;
+          next();
+        });
+    }
+  };
+  return {
+    run(fn) {
+      return new Promise((resolve, reject) => {
+        queue.push({ fn, resolve, reject });
+        next();
+      });
+    },
+    get activeCount() { return active; },
+    get pendingCount() { return queue.length; },
+  };
+}
+
+const api5RequestLimiter = createConcurrencyLimiter(API5_MAX_CONCURRENCY);
 const CATEGORY_API = '/reading/distribution/category/landpage/v/';
 const RANK_API = '/reading/bookapi/bookmall/cell/change/v';
 const MULTI_DETAIL_API = '/reading/bookapi/multi-detail/v1/';
@@ -33,14 +65,15 @@ const MULTI_DETAIL_HOST = 'api5-normal-lq.fqnovel.com';
 const RANK_CELL_ID = '7470092475068071998';
 const CACHE_TTL_MS = 120 * 1000;
 const REQUEST_TIMEOUT_MS = 15000;
-const CALENDAR_LIST_TIMEOUT_MS = 25000;
+const CALENDAR_LIST_TIMEOUT_MS = 35000;
 const CALENDAR_DETAIL_TIMEOUT_MS = 20000;
 const MAX_CALENDAR_ROUNDS = 6;
 const SUBSCRIBE_FUTURE_PAGE_SIZE = 24;
-const SUBSCRIBE_FUTURE_INITIAL_PAGES = 5;
-const SUBSCRIBE_TODAY_INITIAL_PAGES = 5;
-const SUBSCRIBE_PAST_INITIAL_PAGES = 6;
-const SUBSCRIBE_BURST_PAGES = 5;
+const SUBSCRIBE_FUTURE_INITIAL_PAGES = 20;
+const SUBSCRIBE_TODAY_INITIAL_PAGES = 22;
+const SUBSCRIBE_PAST_INITIAL_PAGES = 18;
+const SUBSCRIBE_BURST_PAGES = 10;
+const SUBSCRIBE_PARALLEL_BATCH = 6;
 const MAX_SUBSCRIBE_DATE_PAGES = 45;
 const MULTI_DETAIL_BATCH_SIZE = 80;
 const MULTI_DETAIL_CONCURRENCY = 8;
@@ -66,10 +99,10 @@ const WEB_RANK_CATEGORY_TAGS = {
 const CALENDAR_SOURCES = [
   { key: 'land:short_play:online_time', kind: 'released', genre: 'short_play', sort: 'online_time', limit: 100, initialPages: 6, morePages: 4 },
   { key: 'land:short_play:hot_score', kind: 'released', genre: 'short_play', sort: 'hot_score', limit: 50, initialPages: 1, morePages: 1 },
-  { key: 'land:comic_series:online_time', kind: 'released', genre: 'comic_series', sort: 'online_time', limit: 100, initialPages: 4, morePages: 3 },
-  { key: 'land:comic_series:hot_score', kind: 'released', genre: 'comic_series', sort: 'hot_score', limit: 100, initialPages: 1, morePages: 2 },
-  { key: 'land:ai_series:online_time', kind: 'released', genre: 'ai_series', sort: 'online_time', limit: 100, initialPages: 2, morePages: 3 },
-  { key: 'land:ai_series:hot_score', kind: 'released', genre: 'ai_series', sort: 'hot_score', limit: 100, initialPages: 1, morePages: 2 },
+  { key: 'land:comic_series:online_time', kind: 'released', genre: 'comic_series', sort: 'online_time', limit: 100, initialPages: 1, morePages: 2 },
+  { key: 'land:comic_series:hot_score', kind: 'released', genre: 'comic_series', sort: 'hot_score', limit: 100, initialPages: 1, morePages: 1 },
+  { key: 'land:ai_series:online_time', kind: 'released', genre: 'ai_series', sort: 'online_time', limit: 100, initialPages: 1, morePages: 2 },
+  { key: 'land:ai_series:hot_score', kind: 'released', genre: 'ai_series', sort: 'hot_score', limit: 100, initialPages: 1, morePages: 1 },
   { key: 'sub:all', kind: 'upcoming', selected: 'all', subSelected: 'ranklist_subscribe', limit: 20, initialPages: 2, morePages: 3 },
   { key: 'sub:human', kind: 'upcoming', selected: 'human', subSelected: 'human_subscribe', limit: 20, initialPages: 1, morePages: 2 },
   { key: 'sub:comic', kind: 'upcoming', selected: 'comic_series_rank', subSelected: 'comic_series_subscribe', limit: 20, initialPages: 1, morePages: 2 },
@@ -391,7 +424,7 @@ async function fetchMultiDetailMap(seriesIds, {
           { host: MULTI_DETAIL_HOST },
         );
         const remaining = Math.max(500, deadline - Date.now());
-        payload = await accountRequest(
+        payload = await api5RequestLimiter.run(() => accountRequest(
           signed.url,
           {
             method: 'GET',
@@ -400,7 +433,7 @@ async function fetchMultiDetailMap(seriesIds, {
           },
           deadline,
           AbortSignal.timeout(remaining),
-        );
+        ));
       } catch (error) {
         lastError = error;
       }
@@ -408,11 +441,11 @@ async function fetchMultiDetailMap(seriesIds, {
     const isValidPayload = p => p && typeof p === 'object' && (p.code === undefined || Number(p.code) === 0) && Array.isArray(p.data);
     if ((!isValidPayload(payload) || payload.data.length === 0) && typeof accountReadJson === 'function' && deadline - Date.now() > 400) {
       try {
-        const acctPayload = await accountReadJson(
+        const acctPayload = await api5RequestLimiter.run(() => accountReadJson(
           MULTI_DETAIL_API,
           { book_id: chunk.join(',') },
           { host: MULTI_DETAIL_HOST, deadline, preserveLargeIntegerFields: ['book_id', 'series_id'] },
-        );
+        ));
         if (isValidPayload(acctPayload) && (acctPayload.data.length > 0 || !isValidPayload(payload))) {
           payload = acctPayload;
         }
@@ -518,7 +551,10 @@ async function fetchLandpageSlice(genre, { gender = 'all', sort = 'online_time',
       const signed = signOpts
         ? signedMetadataRequest(CATEGORY_API, {}, body, signOpts)
         : signedMetadataRequest(CATEGORY_API, {}, body);
-      const payload = await request(signed, deadline);
+      const runReq = () => request(signed, deadline);
+      const payload = String(signed?.url || '').includes('api5-normal-lq.fqnovel.com')
+        ? await api5RequestLimiter.run(runReq)
+        : await runReq();
       if (!payload || typeof payload !== 'object' || Number(payload.code ?? 0) !== 0) {
         throw appError('App 新剧推荐暂不可用', 'APP_BUSINESS');
       }
@@ -1272,7 +1308,7 @@ async function fetchSubscribeCalendarPage({
   if (compactDate) params.target_date = compactDate;
 
   const preserveFields = ['item_id', 'item_id_str', 'series_id', 'series_id_str', 'book_id', 'vid'];
-  const sendSigned = async (signed) => {
+  const sendSigned = async (signed) => api5RequestLimiter.run(() => {
     if (typeof calendarRequest === 'function') {
       return calendarRequest(signed, deadline, params);
     }
@@ -1287,7 +1323,7 @@ async function fetchSubscribeCalendarPage({
       deadline,
       AbortSignal.timeout(remaining),
     );
-  };
+  });
   let payload = null;
   let lastError = null;
   let identity = null;
@@ -1324,11 +1360,11 @@ async function fetchSubscribeCalendarPage({
 
   if (typeof accountReadJson === 'function' && deadline - Date.now() > 800) {
     try {
-      const acctPayload = await accountReadJson(SUBSCRIBE_LIST_API, params, {
+      const acctPayload = await api5RequestLimiter.run(() => accountReadJson(SUBSCRIBE_LIST_API, params, {
         host: SUBSCRIBE_CALENDAR_HOST,
         deadline,
         preserveLargeIntegerFields: preserveFields,
-      });
+      }));
       if (acctPayload) {
         return parseSubscribeCalendarPayload(acctPayload, {
           offset: normOffset,
@@ -2100,44 +2136,50 @@ async function loadSubscribeCalendarDateBurst(session, dk, {
     );
 
     if (canParallel) {
-      const baseOffset = bucket.cursor.nextOffset;
-      const baseSessionId = bucket.cursor.sessionId || '';
-      const step = SUBSCRIBE_FUTURE_PAGE_SIZE;
-      const settled = await Promise.allSettled(
-        Array.from({ length: remainingPages }, (_, idx) => fetchSubscribeCalendarPage({
-          offset: baseOffset + idx * step,
-          subscribeOffset: null,
-          sessionId: baseSessionId,
-          targetDate: dk,
-          deadline,
-          identityRequest,
-          accountRequest,
-          accountReadJson,
-          calendarRequest,
-        })),
-      );
       let needsSerialFallback = false;
-      for (let i = 0; i < settled.length; i += 1) {
-        const entry = settled[i];
-        if (entry.status !== 'fulfilled') {
-          if (fetchedPages === 0 && i === 0) throw entry.reason;
-          needsSerialFallback = true;
-          break;
+      let pagesLeft = remainingPages;
+      const step = SUBSCRIBE_FUTURE_PAGE_SIZE;
+      while (pagesLeft > 0 && bucket.cursor.hasMore && Date.now() < deadline - 400) {
+        const waveSize = Math.min(SUBSCRIBE_PARALLEL_BATCH, pagesLeft);
+        const baseOffset = bucket.cursor.nextOffset;
+        const baseSessionId = bucket.cursor.sessionId || '';
+        const settled = await Promise.allSettled(
+          Array.from({ length: waveSize }, (_, idx) => fetchSubscribeCalendarPage({
+            offset: baseOffset + idx * step,
+            subscribeOffset: null,
+            sessionId: baseSessionId,
+            targetDate: dk,
+            deadline,
+            identityRequest,
+            accountRequest,
+            accountReadJson,
+            calendarRequest,
+          })),
+        );
+        for (let i = 0; i < settled.length; i += 1) {
+          const entry = settled[i];
+          if (entry.status !== 'fulfilled') {
+            if (fetchedPages === 0 && i === 0) throw entry.reason;
+            needsSerialFallback = true;
+            break;
+          }
+          const pageData = entry.value;
+          const pageIds = pageData.items.map(item => String(item.series_id));
+          const overlapCount = pageIds.filter(id => bucket.itemsById.has(id)).length;
+          if (pageIds.length > 0 && (overlapCount / pageIds.length) >= 0.5) {
+            needsSerialFallback = true;
+            break;
+          }
+          const added = applySubscribePageToBucket(session, dk, pageData);
+          totalAdded += added;
+          fetchedPages += 1;
+          pagesLeft -= 1;
+          if (!bucket.cursor.hasMore || added === 0) {
+            bucket.cursor.hasMore = false;
+            return { ok: true, fetchedPages, added: totalAdded };
+          }
         }
-        const pageData = entry.value;
-        const pageIds = pageData.items.map(item => String(item.series_id));
-        const overlapCount = pageIds.filter(id => bucket.itemsById.has(id)).length;
-        if (pageIds.length > 0 && (overlapCount / pageIds.length) >= 0.5) {
-          needsSerialFallback = true;
-          break;
-        }
-        const added = applySubscribePageToBucket(session, dk, pageData);
-        totalAdded += added;
-        fetchedPages += 1;
-        if (!bucket.cursor.hasMore || added === 0) {
-          bucket.cursor.hasMore = false;
-          return { ok: true, fetchedPages, added: totalAdded };
-        }
+        if (needsSerialFallback) break;
       }
       if (!needsSerialFallback) {
         return { ok: true, fetchedPages, added: totalAdded };
@@ -2511,6 +2553,17 @@ function buildFusedCalendarPayload(session, {
     }
   }
 
+  const officialReleasedDates = new Set();
+  if (session.subscribeSession) {
+    for (const [dk, bucket] of session.subscribeSession.daysByKey.entries()) {
+      for (const item of bucket.itemsById.values()) {
+        if (item && item.upcoming === false) {
+          officialReleasedDates.add(item.date_key || dk);
+          break;
+        }
+      }
+    }
+  }
   const allIds = new Set([
     ...session.releasedById.keys(),
     ...subscribeById.keys(),
@@ -2523,6 +2576,16 @@ function buildFusedCalendarPayload(session, {
     const subscribeDateKey = subscribeDateById.get(id) || '';
     const webUpcomingItem = session.webUpcomingById.get(id) || null;
     const detail = session.detailMap.get(id) || null;
+
+    // #317 修复：当官方上新日历已为对应日期返回官方已上线剧集时，过滤掉 landpage 未入选且无「今日上新」角标的
+    // 批量 UGC 漫剧/AI 剧（content_type !== '1'），避免「今日上新」飙到 650+ 部失真；官方日历缺失时仍保留回退。
+    if (releasedItem && !subscribeItem && !webUpcomingItem && String(releasedItem.content_type || '1') !== '1' && releasedItem.released_today !== true) {
+      const candidateTs = detail?.first_online_time || detail?.schedule_publish_time || 0;
+      const candidateDateKey = candidateTs > 0 ? shanghaiParts(candidateTs).dateKey : '';
+      if (candidateDateKey && officialReleasedDates.has(candidateDateKey)) {
+        continue;
+      }
+    }
 
     const merged = mergeCalendarRecord({ id, releasedItem, subscribeItem, webUpcomingItem, detail });
     if (!merged) continue;
@@ -4139,4 +4202,6 @@ module.exports = {
   searchUpcomingViaSuggest,
   clearNewDramasCache,
   shanghaiParts,
+  API5_MAX_CONCURRENCY,
+  createConcurrencyLimiter,
 };

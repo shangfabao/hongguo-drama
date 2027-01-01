@@ -391,3 +391,81 @@ test('calendar SWR smooth-loading and anti-jump labels translate across en, zh-T
   assert.doesNotMatch(translateVi('已同步最新排期，顶部新增 {0} 部剧集', [12]), /[\u4e00-\u9fff]/);
   assert.match(translateVi('已同步最新排期，顶部新增 {0} 部剧集', [12]), /12/);
 });
+
+test('immersive season switcher labels translate across en, zh-TW and vi', () => {
+  const twDict = JSON.parse(readFileSync(new URL('../../i18n/zh-TW.json', import.meta.url)));
+  const twTemplates = JSON.parse(readFileSync(new URL('../../i18n/templates.zh-TW.json', import.meta.url)));
+  const viDict = JSON.parse(readFileSync(new URL('../../i18n/vi.json', import.meta.url)));
+  const viTemplates = JSON.parse(readFileSync(new URL('../../i18n/templates.vi.json', import.meta.url)));
+  const translateTw = createTranslator(twDict, twTemplates);
+  const translateVi = createTranslator(viDict, viTemplates, { nested: true });
+
+  assert.equal(translate('该季尚未上线，暂不可播放'), 'This season is not released yet and cannot be played');
+  assert.equal(translateTw('该季尚未上线，暂不可播放'), '該季尚未上線，暫不可播放');
+  assert.doesNotMatch(translateVi('该季尚未上线，暂不可播放'), /[\u4e00-\u9fff]/);
+
+  assert.equal(translate('共 {0} 季', [3]), '3 seasons');
+  assert.equal(translateTw('共 {0} 季', [3]), '共 3 季');
+  assert.equal(translateVi('共 {0} 季', [3]), '3 mùa');
+
+  assert.equal(translate('{0}（尚未上线，暂不可播放）', ['星海第三季']), '星海第三季 (Not released yet)');
+  assert.equal(translateTw('{0}（尚未上线，暂不可播放）', ['星海第三季']), '星海第三季（尚未上線，暫不可播放）');
+  assert.equal(translateVi('{0}（尚未上线，暂不可播放）', ['Star']), 'Star (Chưa phát hành)');
+
+  assert.equal(translate('{0}（尚未上线 · {1}）', ['星海第三季', '01/10']), '星海第三季 (Upcoming · 01/10)');
+  assert.equal(translateTw('{0}（尚未上线 · {1}）', ['星海第三季', '01/10']), '星海第三季（尚未上線 · 01/10）');
+  assert.equal(translateVi('{0}（尚未上线 · {1}）', ['Star', '01/10']), 'Star (Sắp ra mắt · 01/10)');
+
+  assert.equal(translate('已切换至《{0}》', ['星海第一季']), 'Switched to “星海第一季”');
+  assert.equal(translateTw('已切换至《{0}》', ['星海第一季']), '已切換至《星海第一季》');
+  assert.equal(translateVi('已切换至《{0}》', ['Star']), 'Đã chuyển sang “Star”');
+});
+
+test('DIY module center, presets, account cards and #334 OpenCC S2T/T2S conversion work across languages', async () => {
+  const twDict = JSON.parse(readFileSync(new URL('../../i18n/zh-TW.json', import.meta.url)));
+  const twTemplates = JSON.parse(readFileSync(new URL('../../i18n/templates.zh-TW.json', import.meta.url)));
+  const viDict = JSON.parse(readFileSync(new URL('../../i18n/vi.json', import.meta.url)));
+  const viTemplates = JSON.parse(readFileSync(new URL('../../i18n/templates.vi.json', import.meta.url)));
+  const translateTw = createTranslator(twDict, twTemplates);
+  const translateVi = createTranslator(viDict, viTemplates, { nested: true });
+
+  for (const label of [
+    '功能模块中心（按需 DIY）',
+    '模块中心',
+    '跳转功能模块中心',
+    '功能模块中心',
+    '侧边栏底部「收起菜单」「模块中心」「视觉风格」快捷按钮；关闭保持极简侧边栏。',
+    '全功能默认',
+    '极简看剧',
+    '下载整理专用',
+    '办公摸鱼刷剧',
+    '恢复全功能默认',
+    '取消点赞',
+    '移动到收藏夹…',
+  ]) {
+    assert.doesNotMatch(translate(label), /[\u4e00-\u9fff]/, `en: ${label}`);
+    assert.doesNotMatch(translateVi(label), /[\u4e00-\u9fff]/, `vi: ${label}`);
+    assert.ok(translateTw(label).length > 0, `zh-TW: ${label}`);
+  }
+
+  assert.equal(translate('当前：{0} · 已开启 {1} / {2}', ['Full Default', 17, 17]), 'Current: Full Default · 17 / 17 enabled');
+  assert.equal(translateTw('当前：{0} · 已开启 {1} / {2}', ['全功能預設', 17, 17]), '目前：全功能預設 · 已開啟 17 / 17');
+  assert.doesNotMatch(translateVi('当前：{0} · 已开启 {1} / {2}', ['Mặc định', 17, 17]), /[\u4e00-\u9fff]/);
+
+  const {
+    convertToTraditional,
+    convertToSimplified,
+    ensureTraditionalConverter,
+    ensureSimplifiedConverter,
+    isTraditionalConverterReady,
+    isSimplifiedConverterReady,
+  } = await import('../../i18n/chineseConvert.mjs');
+  // Lazy loading: converters are NOT eagerly loaded before first zh-TW / explicit ensure
+  assert.equal(isTraditionalConverterReady(), false);
+  assert.equal(isSimplifiedConverterReady(), false);
+  await Promise.all([ensureTraditionalConverter(), ensureSimplifiedConverter()]);
+  assert.equal(isTraditionalConverterReady(), true);
+  assert.equal(isSimplifiedConverterReady(), true);
+  assert.equal(convertToTraditional('七零携空间下乡，我的物资满仓传'), '七零攜空間下鄉，我的物資滿倉傳');
+  assert.equal(convertToSimplified('七零攜空間下鄉，我的物資滿倉傳'), '七零携空间下乡，我的物资满仓传');
+});

@@ -1,4 +1,5 @@
-import { t, translateMetric, useLanguage } from '../i18n';
+import { t, tc as rawTc, translateMetric, useLanguage } from '../i18n';
+const tc = v => (typeof rawTc === 'function' ? rawTc(v) : v);
 import React, { useState, useRef, useEffect } from 'react';
 import './HongguoDownload.css';
 import { Search, Film, RefreshCw, ExternalLink } from './icons';
@@ -524,8 +525,8 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
                 }
               }}>
               {item.cover && <img src={item.cover} alt="" loading="lazy" />}
-              <span className="search-live-suggest-title">{item.text}</span>
-              <span className="search-live-suggest-tag">{item.subtitle || t(item.seriesId ? '直达剧集' : '搜索词')}</span>
+              <span className="search-live-suggest-title">{tc(item.text)}</span>
+              <span className="search-live-suggest-tag">{item.subtitle ? tc(t(item.subtitle)) : t(item.seriesId ? '直达剧集' : '搜索词')}</span>
             </button>
           ))}
         </div>
@@ -598,7 +599,7 @@ function SearchPanel({ onSelectSeries, onViewSeries, onSwitchToInput, active = t
                   {epText && <span className="search-ep-badge">{t(epText)}</span>}
                 </div>
                 <div className="search-card-body">
-                  <div className="search-card-title">{item.series_title}</div>
+                  <div className="search-card-title">{tc(item.series_title)}</div>
                   {(ratingText || heatText || favText || playText) && (
                     <div className="search-card-metrics">
                       {ratingText && <span className="badge-rating" title={t("评分")}>★ {translateMetric(ratingText)}</span>}
