@@ -59,7 +59,7 @@ const vm = require('node:vm');
 const { transformSync } = require('esbuild');
 const historySource = transformSync(fs.readFileSync(require('node:path').join(__dirname, '../src/components/WatchHistory.jsx'), 'utf8'), { loader: 'jsx', format: 'cjs' }).code;
 
-function mountHistory({ missing = false, playError = '', resolveError = '', locked = false, acknowledgeError = '' } = {}) {
+function mountHistory({ missing = false, playError = '', resolveError = '', locked = false, acknowledgeError = '', extraRows = [], holdCheck = null } = {}) {
  const slots = [], effects = [], calls = [], acknowledgements = [], refreshCalls = [], itemChecks = [];
  let cursor = 0, tree;
  const react = {
@@ -71,7 +71,7 @@ function mountHistory({ missing = false, playError = '', resolveError = '', lock
  react.useLayoutEffect = react.useEffect;
  const row = { series_id: 'A', series_title: '原剧', total: 9, vid_index: 3, hasUpdates: true, unreadEpisodes: 1, sequels: [{ series_id: 'B', series_title: '续作' }] };
  const api = {
-  getWatchHistory: async () => ({ success: true, results: [row] }),
+  getWatchHistory: async () => ({ success: true, results: [row, ...extraRows] }),
   playSeries: async payload => {
    calls.push(['play', JSON.parse(JSON.stringify(payload))]);
    if (playError) return { success: false, error: playError };
@@ -94,6 +94,7 @@ function mountHistory({ missing = false, playError = '', resolveError = '', lock
   },
   checkWatchHistoryItem: async id => {
    itemChecks.push(id);
+   await holdCheck;
    return { success: true, checked: 1, failed: 0, status: 'checked' };
   },
   onWatchHistoryProgress: () => () => {},
@@ -152,4 +153,46 @@ test('batch detection forwards the selected scope', async () => {
  const button = ui.find(node => node.type === 'button' && node.children.includes('检查更新'));
  await button.props.onClick(); await ui.flush();
  assert.deepEqual(ui.refreshCalls, [{ scope: 'latest' }]);
+});
+
+test('a pending single-row check leaves other rows and the batch check usable', async () => {
+ let release;
+ const ui = mountHistory({ holdCheck: new Promise(resolve => { release = resolve; }), extraRows: [{ series_id: 'C', series_title: '另一部', total: 5, vid_index: 1, sequels: [] }] });
+ await ui.flush();
+ const check = title => ui.find(node => node.props['aria-label'] === `检测《${title}》的更新`);
+ const first = check('原剧').props.onClick(); ui.render();
+ assert.equal(check('原剧').props.disabled, true);
+ assert.equal(check('另一部').props.disabled, false);
+ assert.equal(ui.find(node => node.type === 'button' && node.children.includes('检查更新')).props.disabled, false);
+ const second = check('另一部').props.onClick(); ui.render();
+ assert.deepEqual(ui.itemChecks, ['A', 'C']);
+ assert.equal(check('另一部').props.disabled, true);
+ release(); await Promise.all([first, second]); await ui.flush();
+ assert.equal(check('原剧').props.disabled, false);
+ assert.equal(check('另一部').props.disabled, false);
+});
+
+test('a stale single-row check finishing during or after a manual batch check does not overwrite batch status and prevents same-tick duplicate clicks', async () => {
+ let releaseSingle;
+ const ui = mountHistory({ holdCheck: new Promise(resolve => { releaseSingle = resolve; }), extraRows: [{ series_id: 'C', series_title: '另一部', total: 5, vid_index: 1, sequels: [] }] });
+ await ui.flush();
+ const checkBtn = ui.find(node => node.props['aria-label'] === '检测《原剧》的更新');
+ // Two synchronous clicks before re-render must only trigger one backend check
+ const p1 = checkBtn.props.onClick();
+ const p2 = checkBtn.props.onClick();
+ assert.deepEqual(ui.itemChecks, ['A']);
+ ui.render();
+
+ // Start manual batch check while single-row check is still in flight; batch check completes first
+ const batchBtn = ui.find(node => node.type === 'button' && node.children.includes('检查更新'));
+ await batchBtn.props.onClick();
+ await ui.flush();
+ assert.match(ui.find(node => node.props.role === 'status')?.children?.join('') || '', /已检查 1 部/);
+
+ // Now the earlier single-row check resolves: row button re-enables, batch status is NOT overwritten
+ releaseSingle();
+ await Promise.all([p1, p2]);
+ await ui.flush();
+ assert.equal(ui.find(node => node.props['aria-label'] === '检测《原剧》的更新').props.disabled, false);
+ assert.match(ui.find(node => node.props.role === 'status')?.children?.join('') || '', /已检查 1 部/);
 });
