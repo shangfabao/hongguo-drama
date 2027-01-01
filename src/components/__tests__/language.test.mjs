@@ -174,6 +174,9 @@ test('language changes update the native bridge; bridge failure cannot undo UI o
   assert.equal(language.translateMetric('9.4分'), '9,4 điểm');
   assert.equal(language.translateMetric('1.8万人预约'), '18 nghìn lượt đặt trước');
   assert.equal(language.t('预计1月1日上线'), 'Dự kiến chiếu ngày 1 tháng 1');
+  assert.equal(language.t('预计1月上线'), 'Dự kiến chiếu trong tháng 1');
+  assert.equal(language.t('预计3天内上架'), 'Dự kiến chiếu trong 3 ngày tới');
+  assert.equal(language.t('官网预约榜返回 HTTP 500'), 'Trang chính thức trả về HTTP 500 khi lấy bảng đặt trước');
   assert.equal(language.translateMetric('734.7万播放'), '7,3 triệu lượt xem');
   assert.equal(language.translateMetric('12万在看'), '120 nghìn người đang xem');
   assert.equal(language.translateMetric('50万推荐'), '500 nghìn lượt đề xuất');
@@ -311,4 +314,80 @@ test('progressive calendar syncing and slice labels translate across en, zh-TW a
   assert.equal(translateTw('显示更多（剩余 {0} 部）', [444]), '顯示更多（剩餘 444 部）');
   assert.doesNotMatch(translateVi('显示更多（剩余 {0} 部）', [444]), /[\u4e00-\u9fff]/);
   assert.match(translateVi('显示更多（剩余 {0} 部）', [444]), /444/);
+});
+
+test('account follows subpage and reservation auto-load labels translate across en, zh-TW and vi', () => {
+  const twDict = JSON.parse(readFileSync(new URL('../../i18n/zh-TW.json', import.meta.url)));
+  const twTemplates = JSON.parse(readFileSync(new URL('../../i18n/templates.zh-TW.json', import.meta.url)));
+  const viDict = JSON.parse(readFileSync(new URL('../../i18n/vi.json', import.meta.url)));
+  const viTemplates = JSON.parse(readFileSync(new URL('../../i18n/templates.vi.json', import.meta.url)));
+  const translateTw = createTranslator(twDict, twTemplates);
+  const translateVi = createTranslator(viDict, viTemplates, { nested: true });
+
+  for (const label of [
+    '我的追更',
+    '请先登录红果账号查看追更列表。',
+    '正在读取追更列表…',
+    '还没有追更的短剧。',
+    '没有匹配的追更短剧。',
+    '取消追更',
+    '正在加载更多…',
+  ]) {
+    assert.doesNotMatch(translate(label), /[\u4e00-\u9fff]/, `en: ${label}`);
+    assert.doesNotMatch(translateVi(label), /[\u4e00-\u9fff]/, `vi: ${label}`);
+    assert.ok(translateTw(label).length > 0, `zh-TW: ${label}`);
+  }
+
+  assert.equal(translate('已取消追更《{0}》', ['春日来信']), 'Unfollowed “春日来信”');
+  assert.equal(translateTw('已取消追更《{0}》', ['春日来信']), '已取消追更《春日来信》');
+  assert.doesNotMatch(translateVi('已取消追更《{0}》', ['Spring']), /[\u4e00-\u9fff]/);
+
+  assert.equal(translate('追更时间：{0}', ['2027-01-01']), 'Followed: 2027-01-01');
+  assert.equal(translateTw('追更时间：{0}', ['2027-01-01']), '追更時間：2027-01-01');
+  assert.doesNotMatch(translateVi('追更时间：{0}', ['2027-01-01']), /[\u4e00-\u9fff]/);
+
+  assert.equal(translate('已加载全部 {0} 部预约新剧', [45]), 'Loaded all 45 upcoming dramas');
+  assert.equal(translateTw('已加载全部 {0} 部预约新剧', [45]), '已載入全部 45 部預約新劇');
+  assert.doesNotMatch(translateVi('已加载全部 {0} 部预约新剧', [45]), /[\u4e00-\u9fff]/);
+  assert.match(translateVi('已加载全部 {0} 部预约新剧', [45]), /45/);
+});
+
+test('calendar SWR smooth-loading and anti-jump labels translate across en, zh-TW and vi', () => {
+  const twDict = JSON.parse(readFileSync(new URL('../../i18n/zh-TW.json', import.meta.url)));
+  const twTemplates = JSON.parse(readFileSync(new URL('../../i18n/templates.zh-TW.json', import.meta.url)));
+  const viDict = JSON.parse(readFileSync(new URL('../../i18n/vi.json', import.meta.url)));
+  const viTemplates = JSON.parse(readFileSync(new URL('../../i18n/templates.vi.json', import.meta.url)));
+  const translateTw = createTranslator(twDict, twTemplates);
+  const translateVi = createTranslator(viDict, viTemplates, { nested: true });
+
+  for (const label of [
+    '同步中',
+    '正在更新排期…',
+    '正在同步该日排期…',
+    '置顶查看',
+    '回到顶部',
+    '刷新排期失败，仍显示已缓存排期，请重试。',
+  ]) {
+    assert.doesNotMatch(translate(label), /[\u4e00-\u9fff]/, `en: ${label}`);
+    assert.doesNotMatch(translateVi(label), /[\u4e00-\u9fff]/, `vi: ${label}`);
+    assert.ok(translateTw(label).length > 0, `zh-TW: ${label}`);
+  }
+
+  assert.equal(translate('{0}+ 部', [15]), '15+ dramas');
+  assert.equal(translateTw('{0}+ 部', [15]), '15+ 部');
+  assert.doesNotMatch(translateVi('{0}+ 部', [15]), /[\u4e00-\u9fff]/);
+  assert.match(translateVi('{0}+ 部', [15]), /15\+/);
+
+  assert.equal(translate('已加载 {0} 个日期 · 已就绪 {1}+ 部', [15, 15]), '15 dates loaded · 15+ ready');
+  assert.equal(translateTw('已加载 {0} 个日期 · 已就绪 {1}+ 部', [15, 15]), '已載入 15 個日期 · 已就緒 15+ 部');
+  assert.doesNotMatch(translateVi('已加载 {0} 个日期 · 已就绪 {1}+ 部', [15, 15]), /[\u4e00-\u9fff]/);
+
+  assert.equal(translate('已加载 {0} 个日期', [15]), '15 dates loaded');
+  assert.equal(translateTw('已加载 {0} 个日期', [15]), '已載入 15 個日期');
+  assert.doesNotMatch(translateVi('已加载 {0} 个日期', [15]), /[\u4e00-\u9fff]/);
+
+  assert.equal(translate('已同步最新排期，顶部新增 {0} 部剧集', [12]), 'Schedule updated: 12 new titles added at top');
+  assert.equal(translateTw('已同步最新排期，顶部新增 {0} 部剧集', [12]), '已同步最新排期，頂部新增 12 部劇集');
+  assert.doesNotMatch(translateVi('已同步最新排期，顶部新增 {0} 部剧集', [12]), /[\u4e00-\u9fff]/);
+  assert.match(translateVi('已同步最新排期，顶部新增 {0} 部剧集', [12]), /12/);
 });
