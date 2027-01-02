@@ -2998,5 +2998,341 @@ async function mount(file, api, props = {}, storage = null, options = {}) {
     assert.match(newDramasSrc, /item\.schedule_text\s*\?\s*tc\(t\(item\.schedule_text\)\)/, 'NewDramas schedule_text must go through tc(t(...))');
   });
 
+  await test('WatchHistory & NewDramas use responsive 4-column card grids with wrapping buttons and non-duplicated status rows (#257 #317)', async () => {
+    const historyCss = fs.readFileSync(path.join(__dirname, 'WatchHistory.css'), 'utf8');
+    const newDramasCss = fs.readFileSync(path.join(__dirname, 'NewDramas.css'), 'utf8');
+    assert.match(historyCss, /\.history-list\s*\{[^}]*grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/, 'WatchHistory must use 4-column grid on wide screens');
+    assert.match(historyCss, /repeat\(3,\s*minmax\(0,\s*1fr\)\)/, 'WatchHistory must adapt to 3 columns');
+    assert.match(historyCss, /repeat\(2,\s*minmax\(0,\s*1fr\)\)/, 'WatchHistory must adapt to 2 columns');
+    assert.match(historyCss, /flex-wrap:\s*wrap/, 'WatchHistory action buttons must wrap');
+    assert.match(newDramasCss, /\.new-dramas-list\s*\{[^}]*grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/, 'NewDramas calendar/reservations must use 4-column grid on wide screens');
+    assert.match(newDramasCss, /repeat\(3,\s*minmax\(0,\s*1fr\)\)/, 'NewDramas must adapt to 3 columns');
+    assert.match(newDramasCss, /repeat\(2,\s*minmax\(0,\s*1fr\)\)/, 'NewDramas must adapt to 2 columns');
+    assert.match(newDramasCss, /\.new-drama-row-actions\s*\{[^}]*flex-wrap:\s*wrap/, 'NewDramas card action buttons must wrap');
+
+    // P1-2: NewDramas status row keeps badge on the left and shows clean time text without duplicated prefix
+    const { getShanghaiTodayKey } = await import('./calendarCache.mjs');
+    const todayKey = getShanghaiTodayKey();
+    const todayMd = todayKey.slice(5).replace('-', '/');
+    const ui = await mount('NewDramas', {
+      prewarmNewDramas: async () => ({ success: true }),
+      getAccountReservations: async () => ({ success: true, signedIn: false, items: [] }),
+      getNewDramaRecommendations: async () => ({ success: true, items: [], page: 1, hasMore: false }),
+      getNewDramaCalendar: async () => ({
+        success: true,
+        todayKey,
+        stage: 'complete',
+        syncing: false,
+        hasMore: false,
+        partial: false,
+        totalLoaded: 2,
+        days: [{
+          dateKey: todayKey,
+          md: todayMd,
+          weekday: '周六',
+          isToday: true,
+          isTomorrow: false,
+          isFuture: false,
+          loaded: true,
+          synced: true,
+          hasMore: false,
+          count: 2,
+          items: [
+            { series_id: 'R1', series_title: '已上线测试', cover: '', episode_count: 60, upcoming: false, publish_time_text: `${todayMd} 08:00` },
+            { series_id: 'U1', series_title: '待上线测试', cover: '', episode_count: 0, upcoming: true, publish_time_text: `${todayMd} 10:00` },
+          ],
+        }],
+        unscheduled: [],
+        undatedReleased: [],
+      }),
+    }, { active: true }, memoryStorage());
+    try {
+      await ui.flush();
+      ui.button('上新日历').props.onClick();
+      await ui.flush();
+      const schedules = ui.nodes().filter(n => n.props?.className === 'new-drama-schedule').map(n => n.children.join(''));
+      assert.deepEqual(schedules, [`${todayMd} 08:00`, `预计 ${todayMd} 10:00 上线`], 'schedule text must not duplicate 待上线/已上线 prefix');
+    } finally { ui.unmount(); }
+  });
+
+  await test('AccountManagement My Follows & My Reservations auto-load on scroll bottom, prevent re-entry, and clean up observers (#257)', async () => {
+    const followCalls = [];
+    const resCalls = [];
+    let followPage2Gate = null;
+    let resPage2Gate = null;
+    let failResPage3 = false;
+    const makeFollows = (start, count) => Array.from({ length: count }, (_, idx) => ({
+      series_id: `f-${start + idx}`,
+      series_title: `追更剧 ${start + idx}`,
+      total: 40,
+      cover: '',
+    }));
+    const makeRes = (prefix, start, count) => Array.from({ length: count }, (_, idx) => ({
+      series_id: `${prefix}-${start + idx}`,
+      series_title: `${prefix === 'on' ? '已上线预约' : '待上线预约'} ${start + idx}`,
+      total: prefix === 'on' ? 50 : 0,
+      cover: '',
+    }));
+    const ui = await mount('AccountManagement', {
+      getAccountStatus: async () => ({ success: true, signedIn: true, account: { id: 'u1', nickname: '测试号' } }),
+      getAccountHistory: async () => ({ success: true, signedIn: true, results: [] }),
+      getAccountMessageUnread: async () => ({ success: true, signedIn: true, counts: { total: 0 } }),
+      getAccountFollows: async (opts) => {
+        followCalls.push(opts || {});
+        if (!opts) {
+          return { success: true, signedIn: true, items: makeFollows(1, 20), hasMore: true, nextOffset: 20 };
+        }
+        if (followPage2Gate) await followPage2Gate.promise;
+        return { success: true, signedIn: true, items: makeFollows(21, 10), hasMore: false, nextOffset: 30 };
+      },
+      getAccountReservations: async (opts) => {
+        resCalls.push(opts || {});
+        if (opts?.online === true) {
+          if ((opts.offset || 0) === 0) return { success: true, signedIn: true, items: makeRes('on', 1, 20), hasMore: true, nextOffset: 20, onlineTotal: 25 };
+          return { success: true, signedIn: true, items: makeRes('on', 21, 5), hasMore: false, nextOffset: 25, onlineTotal: 25 };
+        }
+        if ((opts?.offset || 0) === 0) return { success: true, signedIn: true, items: makeRes('up', 1, 20), hasMore: true, nextOffset: 20 };
+        if (opts.offset === 20) {
+          if (resPage2Gate) await resPage2Gate.promise;
+          return { success: true, signedIn: true, items: makeRes('up', 21, 20), hasMore: true, nextOffset: 40 };
+        }
+        if (failResPage3) return { success: false, error: '预约第3页超时' };
+        return { success: true, signedIn: true, items: makeRes('up', 41, 5), hasMore: false, nextOffset: 45 };
+      },
+    }, { active: true }, null, { enableIntersectionObserver: true });
+
+    try {
+      await ui.flush();
+      // 1) Switch to 我的追更 -> observer activates
+      ui.button('我的追更').props.onClick();
+      await ui.flush();
+      assert.equal(followCalls.length, 1);
+      assert.equal(ui.observerCount(), 1, 'follows sentinel observer must activate when hasMore=true');
+
+      // Rapid double intersection must only trigger one remote append request
+      followPage2Gate = deferred();
+      ui.triggerIntersection(true);
+      ui.triggerIntersection(true);
+      await ui.flush();
+      assert.equal(followCalls.length, 2, 'must prevent duplicate concurrent follow load-more calls');
+      followPage2Gate.resolve();
+      followPage2Gate = null;
+      await ui.flush();
+      assert.ok(ui.text().includes('追更剧 30'));
+      assert.equal(ui.observerCount(), 0, 'observer must stop when follows hasMore=false');
+
+      // 2) Switch to 我的预约 (待上线) -> observer activates
+      ui.button('我的预约').props.onClick();
+      await ui.flush();
+      assert.equal(ui.observerCount(), 1, 'upcoming reservations sentinel observer must activate');
+      resPage2Gate = deferred();
+      ui.triggerIntersection(true);
+      ui.triggerIntersection(true);
+      await ui.flush();
+      assert.equal(resCalls.filter(c => c.online === false && c.offset === 20).length, 1, 'must prevent concurrent reservation load-more calls');
+      resPage2Gate.resolve();
+      resPage2Gate = null;
+      await ui.flush();
+      assert.ok(ui.text().includes('待上线预约 40'));
+
+      // Error on page 3 detaches observer so it won't loop; inline error shows beside fallback button
+      failResPage3 = true;
+      ui.triggerIntersection(true);
+      await ui.flush();
+      assert.equal(ui.observerCount(), 0, 'observer must detach on load-more error');
+      assert.ok(ui.find(n => n.props?.className === 'account-load-more-error'), 'inline load-more error must render beside button');
+      assert.ok(ui.text().includes('预约第3页超时'));
+      failResPage3 = false;
+      ui.button('加载更多').props.onClick();
+      await ui.flush();
+      assert.ok(ui.text().includes('待上线预约 45'));
+      assert.equal(ui.observerCount(), 0);
+
+      // 3) Switch to 已上线 view -> observer activates and auto-loads page 2
+      ui.button('已上线').props.onClick();
+      await ui.flush();
+      assert.equal(ui.observerCount(), 1, 'online reservations sentinel observer must activate');
+      ui.triggerIntersection(true);
+      await ui.flush();
+      assert.ok(ui.text().includes('已上线预约 25'));
+      assert.equal(ui.observerCount(), 0);
+
+      // 4) Switch away tab -> observer remains 0
+      ui.button('观看记录').props.onClick();
+      await ui.flush();
+      assert.equal(ui.observerCount(), 0);
+    } finally { ui.unmount(); }
+  });
+
+  await test('DownloadManager clears finished merge records with confirmation while preserving active merges and local files (#257)', async () => {
+    let mergeTasks = [
+      { id: 'm-run', status: 'running', seriesTitle: '正在合并剧', total: 10, done: 3, progress: 30, startTime: Date.now() },
+      { id: 'm-done', status: 'completed', seriesTitle: '已合并剧', total: 10, done: 10, output: '/tmp/done.mp4', outputName: 'done.mp4', startTime: Date.now() - 5000, endTime: Date.now() },
+      { id: 'm-fail', status: 'failed', seriesTitle: '失败剧', total: 10, done: 0, error: '失败', startTime: Date.now() - 4000 },
+    ];
+    let clearCalls = 0;
+    const ui = await mount('DownloadManager', {
+      getDownloadTasks: async () => [],
+      getSeriesList: async () => [],
+      getQueueStatus: async () => ({ active: 0, queued: 0, activeTasksCount: 0, maxConcurrent: 3 }),
+      getMergeTasks: async () => mergeTasks,
+      clearMergeTasks: async () => {
+        clearCalls += 1;
+        mergeTasks = mergeTasks.filter(m => m.status === 'running');
+        return { success: true, cleared: 2, remaining: 1 };
+      },
+    }, { active: true });
+    try {
+      await ui.flush();
+      const clearBtn = ui.button('清空合并记录');
+      assert.ok(clearBtn && !clearBtn.props.disabled, 'Clear merge records button must be enabled when finished records exist');
+      clearBtn.props.onClick();
+      await ui.flush();
+      assert.ok(ui.text().includes('不会删除磁盘上已合并生成的本地视频文件'));
+      assert.ok(ui.text().includes('1 个进行中或排队中的合并任务'));
+      await ui.button('确认清空记录').props.onClick();
+      await ui.flush();
+      assert.equal(clearCalls, 1);
+      assert.ok(ui.text().includes('正在合并剧'), 'running merge task must stay intact');
+      assert.ok(!ui.text().includes('已合并剧'), 'finished merge record must be removed after readback');
+      assert.equal(ui.button('清空合并记录').props.disabled, true, 'button disables when only running merges remain');
+    } finally { ui.unmount(); }
+  });
+
+  await test('App sidebar displays real-time download badge (0 hidden, live count, 999+, hidden when disabled) and handles post-download countdown safely (#257)', async () => {
+    let onQueueChanged = null;
+    let onCompleted = null;
+    let onStopped = null;
+    let onFailed = null;
+    let onTaskAdded = null;
+    let quitCalls = 0;
+    let currentQueue = { active: 0, queued: 0, activeTasksCount: 0, retryingCount: 0 };
+    const app = await mount('../App', {
+      getAppInfo: async () => ({ version: '10.7.8' }),
+      getSettings: async () => ({ disabled_modules: [], module_preset: 'full' }),
+      getWindowLayout: async () => 'landscape',
+      getAlwaysOnTop: async () => false,
+      getQueueStatus: async () => currentQueue,
+      onDownloadQueueChanged: (cb) => { onQueueChanged = cb; return () => { onQueueChanged = null; }; },
+      onDownloadCompleted: (cb) => { onCompleted = cb; return () => { onCompleted = null; }; },
+      onDownloadStopped: (cb) => { onStopped = cb; return () => { onStopped = null; }; },
+      onDownloadFailed: (cb) => { onFailed = cb; return () => { onFailed = null; }; },
+      onDownloadTaskAdded: (cb) => { onTaskAdded = cb; return () => { onTaskAdded = null; }; },
+      quitAppAfterDownloads: async () => { quitCalls += 1; return { success: true }; },
+    });
+    try {
+      await app.flush();
+      const badge = () => app.find(n => n.type === 'span' && n.props?.className === 'sidebar-badge');
+      assert.equal(badge(), undefined, 'badge must be hidden when active count is 0');
+      assert.equal(app.find(n => n.props?.className === 'app-post-download-banner'), undefined, 'must not trigger countdown on empty startup');
+
+      // Navigate to DownloadManager and verify App passes post-download controls down
+      app.button('下载管理').props.onClick();
+      await app.flush();
+      const dmNode = app.find(n => n.type?.name === 'DownloadManager');
+      assert.ok(dmNode && typeof dmNode.props.onPostDownloadActionChange === 'function', 'App must wire post-download controls into DownloadManager');
+      dmNode.props.onPostDownloadActionChange('quit');
+      await app.flush();
+
+      // Active downloads appear -> badge shows 1200 as 999+
+      currentQueue = { active: 3, queued: 1197, activeTasksCount: 1200, retryingCount: 0 };
+      onQueueChanged({ activeTasksCount: 1200, retryingCount: 0 });
+      await app.flush();
+      assert.equal(badge()?.children?.join(''), '999+');
+
+      // P0-1a regression: 1 completes, then user manually stops last task (queue-changed(0, manualPause: true) BEFORE download-stopped)
+      currentQueue = { active: 2, queued: 0, activeTasksCount: 2, retryingCount: 0 };
+      onQueueChanged({ activeTasksCount: 2, retryingCount: 0 });
+      await app.flush();
+      onCompleted({ id: 'stop-1' });
+      onQueueChanged({ activeTasksCount: 1, retryingCount: 0 });
+      await app.flush();
+      currentQueue = { active: 0, queued: 0, activeTasksCount: 0, retryingCount: 0 };
+      onQueueChanged({ activeTasksCount: 0, retryingCount: 0, manualPause: true });
+      onStopped({ id: 'stop-2' });
+      await app.flush();
+      assert.equal(app.find(n => n.props?.className === 'app-post-download-banner'), undefined, 'P0-1: single-item stop must NOT trigger auto-quit countdown');
+
+      // P0-1b regression: 1 completes, remaining pending task is deleted (no download-stopped, only queue-changed(0, manualPause: true))
+      onQueueChanged({ activeTasksCount: 2, retryingCount: 0 });
+      await app.flush();
+      onCompleted({ id: 'del-1' });
+      onQueueChanged({ activeTasksCount: 1, retryingCount: 0 });
+      await app.flush();
+      onQueueChanged({ activeTasksCount: 0, retryingCount: 0, manualPause: true });
+      await app.flush();
+      assert.equal(app.find(n => n.props?.className === 'app-post-download-banner'), undefined, 'P0-1: deleting pending task must NOT trigger auto-quit countdown');
+
+      // P1-1 regression: 1 completes, 1 fails with retryAt scheduled (retryingCount: 1) -> must NOT trigger countdown while retry pending
+      onQueueChanged({ activeTasksCount: 2, retryingCount: 0 });
+      await app.flush();
+      onCompleted({ id: 'retry-1' });
+      onQueueChanged({ activeTasksCount: 1, retryingCount: 0 });
+      await app.flush();
+      currentQueue = { active: 0, queued: 0, activeTasksCount: 0, retryingCount: 1 };
+      onFailed({ id: 'retry-2', retryAt: Date.now() + 15000 });
+      onQueueChanged({ activeTasksCount: 0, retryingCount: 1 });
+      await app.flush();
+      assert.equal(app.find(n => n.props?.className === 'app-post-download-banner'), undefined, 'P1-1: scheduled retry must prevent early countdown');
+
+      // Retry finishes -> active=0 and retryingCount=0 -> countdown triggers
+      currentQueue = { active: 0, queued: 0, activeTasksCount: 0, retryingCount: 0 };
+      onQueueChanged({ activeTasksCount: 1, retryingCount: 0 });
+      await app.flush();
+      onCompleted({ id: 'retry-2' });
+      onQueueChanged({ activeTasksCount: 0, retryingCount: 0 });
+      await app.flush();
+      assert.equal(badge(), undefined, 'badge hides at 0');
+      assert.ok(app.find(n => n.props?.className === 'app-post-download-banner'), '10s countdown banner must appear');
+      assert.ok(app.text().includes('10 秒后自动关闭'));
+
+      // Also verify DownloadManager selector strictly exposes ONLY none / chime / quit / chime_quit (no sleep/shutdown)
+      const dmUi = await mount('DownloadManager', {
+        getDownloadTasks: async () => [],
+        getSeriesList: async () => [],
+        getMergeTasks: async () => [],
+        getQueueStatus: async () => ({ active: 0, queued: 0, activeTasksCount: 0, retryingCount: 0, maxConcurrent: 3 }),
+      }, { active: true });
+      try {
+        await dmUi.flush();
+        const postSelect = dmUi.find(n => n.type === 'select' && n.props?.id === 'dm-post-download-action');
+        assert.ok(postSelect, 'DownloadManager must render post-download action selector');
+        const optValues = postSelect.children.filter(c => c?.type === 'option').map(c => c.props.value);
+        assert.deepEqual(optValues, ['none', 'chime', 'quit', 'chime_quit'], 'must ONLY offer none / chime / quit / chime_quit');
+      } finally { dmUi.unmount(); }
+
+      // Clicking Cancel immediately aborts countdown and never calls quit
+      app.button('立即取消').props.onClick();
+      await app.flush();
+      assert.equal(app.find(n => n.props?.className === 'app-post-download-banner'), undefined);
+      app.advanceTimers(15000);
+      await app.flush();
+      assert.equal(quitCalls, 0, 'canceling countdown must prevent app quit');
+
+      // Trigger another batch completion -> new task joining cancels countdown automatically
+      onQueueChanged({ activeTasksCount: 1, retryingCount: 0 });
+      await app.flush();
+      onCompleted({ id: 't2' });
+      onQueueChanged({ activeTasksCount: 0, retryingCount: 0 });
+      await app.flush();
+      assert.ok(app.find(n => n.props?.className === 'app-post-download-banner'));
+      onTaskAdded({ id: 't3' });
+      onQueueChanged({ activeTasksCount: 1, retryingCount: 0 });
+      await app.flush();
+      assert.equal(app.find(n => n.props?.className === 'app-post-download-banner'), undefined, 'new task joining must cancel countdown');
+      assert.equal(quitCalls, 0);
+
+      // Final batch completes and countdown reaches 0 -> calls quitAppAfterDownloads once
+      onCompleted({ id: 't3' });
+      onQueueChanged({ activeTasksCount: 0, retryingCount: 0 });
+      await app.flush();
+      for (let sec = 0; sec < 10; sec++) {
+        app.advanceTimers(1000, true);
+        await app.flush();
+      }
+      assert.equal(quitCalls, 1, 'countdown reaching 0 must call quitAppAfterDownloads');
+    } finally { app.unmount(); }
+  });
+
   process.exitCode = failures ? 1 : 0;
 })();

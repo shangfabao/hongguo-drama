@@ -113,7 +113,13 @@ const convertBytevc2 = lazyFn('./src/native/bytevc2', 'convertBytevc2');
 const { createCompatQueue } = require('./src/native/compat-queue');
 const hardwareEncoding = lazyModule('./src/native/hardware-encoder');
 const { createDownloadTemporary, downloadTemporaryOwner, inspectDownloadTemporary, cleanupDownloadTemporary } = require('./src/native/download-temporary');
-const { readFileIdentity, readFileIdentityAsync, sameFileObject } = require('./src/native/file-identity');
+const { readFileIdentity, readFileIdentityAsync, sameFileObject, sameFileVolume } = require('./src/native/file-identity');
+const {
+  resolvePersistentFsId,
+  volumeMatchesIdentity,
+  reconcileLinuxTaskIdentitySync,
+  reconcileLinuxTaskIdentityAsync,
+} = require('./src/native/fs-identity');
 const { localMediaEnv } = require('./src/native/child-env');
 const { safeErrorText, sanitizeLogValue, sanitizeIpcValue } = require('./src/native/error-text');
 const { createIpcBoundary } = require('./src/native/ipc-boundary');
@@ -142,6 +148,8 @@ const { episodeDisplayTitle } = require('./src/native/xifan');
 const store = require('./src/store');
 const watchHistory = lazyModule('./src/native/watch-history');
 const { normalizeCoverUrl } = require('./src/native/cover-url');
+const { attachContextMenu } = require('./src/native/context-menu');
+const { partitionClearableMergeTasks, isActiveMergeTask } = require('./src/native/merge-records');
 const { createAccountService, safeMessage: accountSafeMessage } = require('./src/native/account-session');
 const seriesSearch = lazyModule('./src/native/series-search');
 const { searchHongguo, HongguoSearchError, classifyRequestError } = require('./src/native/hongguo-search');
@@ -614,12 +622,50 @@ function loadDownloadTasks() {
   });
 }
 
+let identityMigrationSaveTimer = null;
+
+function scheduleIdentityMigrationSave() {
+  if (identityMigrationSaveTimer) return;
+  identityMigrationSaveTimer = setTimeout(() => {
+    identityMigrationSaveTimer = null;
+    try { saveDownloadTasks({ notify: false }); } catch (_) { /* The next user-approved save will retry the migration. */ }
+  }, 150);
+  identityMigrationSaveTimer.unref?.();
+}
+
+function reconcileTaskIdentitySync(task) {
+  if (!task || task.nasDestination) return false;
+  const result = reconcileLinuxTaskIdentitySync(task, {
+    readFileIdentity,
+    legacyFileMatches,
+  });
+  if (result.changed && downloadTasks.includes(task)) scheduleIdentityMigrationSave();
+  return result.changed;
+}
+
+async function reconcileTaskIdentityAsync(task) {
+  if (!task || task.nasDestination) return false;
+  const result = await reconcileLinuxTaskIdentityAsync(task, {
+    readFileIdentityAsync,
+    legacyFileMatchesAsync,
+  });
+  if (result.changed && downloadTasks.includes(task)) scheduleIdentityMigrationSave();
+  return result.changed;
+}
+
 async function migrateDownloadTaskIdentitiesDeferred() {
   if (deferredIdentityMigrationStarted) return;
   deferredIdentityMigrationStarted = true;
   let migrated = false;
   const snapshot = [...downloadTasks];
   for (const task of snapshot) {
+    try {
+      const linuxResult = await reconcileLinuxTaskIdentityAsync(task, {
+        readFileIdentityAsync,
+        legacyFileMatchesAsync,
+      });
+      if (linuxResult.changed) migrated = true;
+    } catch (_) {}
     if (task.status !== 'completed' || !task.savePath) continue;
     if (task.fileIdentity && task.fileIdentity.contentHash) continue;
     try {
@@ -633,7 +679,11 @@ async function migrateDownloadTaskIdentitiesDeferred() {
       } else if (!task.fileIdentity.contentHash) {
         const current = await readFileIdentityAsync(task.savePath);
         if (!sameFileObject(task.fileIdentity, current)) continue;
-        task.fileIdentity = { ...task.fileIdentity, contentHash: current.contentHash };
+        task.fileIdentity = {
+          ...task.fileIdentity,
+          contentHash: current.contentHash,
+          ...(current.fsId && !task.fileIdentity.fsId ? { fsId: current.fsId } : {}),
+        };
         migrated = true;
       }
     } catch (_) {}
@@ -702,7 +752,7 @@ function rebuildSeriesRegistryFromTasks() {
 }
 
 function saveDownloadTasks(options = {}) {
-  const { notify = true, queueOnly = false } = options;
+  const { notify = true, queueOnly = false, manualPause = false } = options;
   invalidateSeriesProgress();
   const serializable = downloadTasks.map((task) => {
     const rest = {};
@@ -718,7 +768,12 @@ function saveDownloadTasks(options = {}) {
   });
   store.saveTasks(serializable);
   try { sqliteStore?.syncDownloadsSnapshot(serializable); } catch (_) {}
-  if (notify) sendToRenderer('download-queue-changed', queueOnly ? { queueOnly: true } : {});
+  if (notify) {
+    emitDownloadQueueChanged({
+      ...(queueOnly ? { queueOnly: true } : {}),
+      ...(manualPause ? { manualPause: true } : {}),
+    });
+  }
 }
 
 /** 重试/继续类操作在持久化失败时恢复任务字段与队列，避免未保存的任务随后被启动。 */
@@ -738,7 +793,7 @@ function restoreQueueTasks(snapshot) {
   for (const { task } of snapshot.snapshots) {
     if (task.status === 'failed' && task.retryAt) armSourceRetry(task);
   }
-  sendToRenderer('download-queue-changed', {});
+  emitDownloadQueueChanged({});
 }
 
 // ===== 短剧档案（播放页据此列出完整分集）=====
@@ -817,6 +872,25 @@ function visibleSeries() {
 }
 
 // ===== 下载队列调度 =====
+function countActiveDownloadTasks() {
+  let count = 0;
+  for (const task of downloadTasks) {
+    if (task && (task.status === 'downloading' || task.status === 'pending')) count += 1;
+  }
+  return count;
+}
+
+function countRetryingDownloadTasks() {
+  return typeof sourceRetryTimers !== 'undefined' && sourceRetryTimers ? sourceRetryTimers.size : 0;
+}
+
+function emitDownloadQueueChanged(extra = {}) {
+  sendToRenderer('download-queue-changed', {
+    ...extra,
+    activeTasksCount: countActiveDownloadTasks(),
+    retryingCount: countRetryingDownloadTasks(),
+  });
+}
 // 说明：这里必须「立即返回」。早期实现写成 `await executeDownload(task)`，
 // 会让一次调用只启动一个任务、并一直阻塞到该任务结束，
 // 导致并发数恒为 1（无论 max_concurrent 设为多少）。
@@ -872,10 +946,10 @@ function pumpQueue() {
     downloadQueueTimer = setTimeout(() => {
       downloadQueueTimer = null;
       pumpQueue();
-      sendToRenderer('download-queue-changed', { queueOnly: true });
+      emitDownloadQueueChanged({ queueOnly: true });
     }, cooldown);
     downloadQueueTimer.unref?.();
-    sendToRenderer('download-queue-changed', { queueOnly: true });
+    emitDownloadQueueChanged({ queueOnly: true });
   }
 }
 
@@ -895,7 +969,7 @@ async function runTask(task) {
       hongguoDownloadReadyAt = Math.max(hongguoDownloadReadyAt, Date.now() + gap);
     }
     activeDownloads = Math.max(0, activeDownloads - 1);
-    sendToRenderer('download-queue-changed', { queueOnly: true });
+    emitDownloadQueueChanged({ queueOnly: true });
     pumpQueue();
   };
   try {
@@ -1018,10 +1092,10 @@ function armSourceRetry(task) {
       task.status = 'failed'; task.error = storageError?.error || error.message;
       delete task.retryAt;
       downloadQueue = downloadQueue.filter(t => t.id !== task.id);
-      sendToRenderer('download-queue-changed', {});
+      emitDownloadQueueChanged({});
       return;
     }
-    sendToRenderer('download-queue-changed', {});
+    emitDownloadQueueChanged({});
     pumpQueue();
   }, Math.max(1000, at - Date.now())));
 }
@@ -1057,7 +1131,7 @@ function pauseAllTasks() {
     delete task.retryAt; delete task.sourceRetries; delete task.sourceRetryLimit;
   }
   downloadQueue = [];
-  try { saveDownloadTasks(); }
+  try { saveDownloadTasks({ notify: false }); }
   catch (error) { restoreQueueTasks(snapshot); throw error; }
   clearTimeout(downloadQueueTimer);
   downloadQueueTimer = null;
@@ -1067,7 +1141,7 @@ function pauseAllTasks() {
     try { task.writer?.destroy(); } catch (_) {}
     delete task.cancelSource; delete task.writer;
   }
-  sendToRenderer('download-queue-changed', {});
+  emitDownloadQueueChanged({ manualPause: true });
   return tasks.length;
 }
 
@@ -1105,7 +1179,7 @@ function resumeAllTasks() {
     clearHongguoSourceBackoff();
     pumpQueue();
   }
-  sendToRenderer('download-queue-changed', {});
+  emitDownloadQueueChanged({});
   return count;
 }
 
@@ -1377,7 +1451,10 @@ async function executeHongguoDownload(task, { releaseNetworkSlot } = {}) {
       await checkNasDirectory(task.nasDestination);
     }
     else {
-      if (task.directoryIdentity) validateDirectoryIdentity(task.directoryIdentity, task.savePath || path.join(downloadDir, filename));
+      if (task.directoryIdentity) {
+        reconcileTaskIdentitySync(task);
+        validateDirectoryIdentity(task.directoryIdentity, task.savePath || path.join(downloadDir, filename));
+      }
       fs.mkdirSync(downloadDir, { recursive: true });
       if (!task.directoryIdentity) {
         task.directoryIdentity = readDirectoryIdentity(downloadDir);
@@ -3162,13 +3239,17 @@ function readDirectoryIdentity(directory) {
   directory = fs.realpathSync(directory);
   const stat = fs.statSync(directory);
   if (!stat.isDirectory()) throw new Error('下载目录不可用');
-  return { directory, device: stat.dev, ino: stat.ino };
+  const fsId = resolvePersistentFsId(directory, stat.dev);
+  return fsId
+    ? { directory, device: stat.dev, ino: stat.ino, fsId }
+    : { directory, device: stat.dev, ino: stat.ino };
 }
 
 function fileIdentityMatches(identity, file) {
   try {
     const current = readFileIdentity(file);
-    return ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs', 'birthtimeNs', 'contentHash']
+    if (typeof sameFileVolume === 'function' ? !sameFileVolume(identity, current) : identity?.dev !== current.dev) return false;
+    return ['ino', 'size', 'mtimeNs', 'ctimeNs', 'birthtimeNs', 'contentHash']
       .every(key => identity?.[key] === current[key]);
   } catch (_) { return false; }
 }
@@ -3200,9 +3281,11 @@ function legacyFileMatches(task, file) {
 function validateDirectoryIdentity(identity, file) {
   try {
     const stat = fs.lstatSync(identity.directory);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || stat.dev !== identity.device
+    if (!stat.isDirectory() || stat.isSymbolicLink()
       || fs.realpathSync(identity.directory) !== identity.directory
       || fs.realpathSync(path.dirname(file)) !== identity.directory) throw new Error();
+    const currentFsId = resolvePersistentFsId(identity.directory, stat.dev);
+    if (!volumeMatchesIdentity(identity, stat.dev, currentFsId)) throw new Error();
     // shortcut: same path+device can be a fresh replacement; the inode disambiguates on stable-ID filesystems.
     if (Number.isSafeInteger(identity.ino) && identity.ino > 0
       && Number.isSafeInteger(stat.ino) && stat.ino > 0
@@ -3255,6 +3338,7 @@ function fileOwnedByRecord(record, file, recordedPath) {
     // The final file may already be gone while an exact teammate temporary remains.
     return error.code === 'ENOENT';
   }
+  if (record && !record.nasDestination && record.savePath && typeof reconcileTaskIdentitySync === 'function') reconcileTaskIdentitySync(record);
   return record.fileIdentity ? fileIdentityMatches(record.fileIdentity, file) : legacyFileMatches(record, file);
 }
 
@@ -3321,6 +3405,7 @@ function isRecordedMediaFile(target, episode) {
     const taskMatches = task => {
       if (!matches(task.savePath, task.customDir)) return false;
       if (!task.nasDestination && !task.nasTargets?.length && task.directoryIdentity) {
+        if (typeof reconcileTaskIdentitySync === 'function') reconcileTaskIdentitySync(task);
         try { validateDirectoryIdentity(task.directoryIdentity, task.savePath); } catch (_) { return false; }
       }
       return true;
@@ -3428,8 +3513,9 @@ function hasCompleteTaskFile(task, conflicts = null) {
   try {
     if (task.nasDestination) {
       if (!nasDestinationCurrent(task.nasDestination, task.savePath)) return false;
-    } else if (task.directoryIdentity) {
-      validateDirectoryIdentity(task.directoryIdentity, task.savePath);
+    } else if (task.directoryIdentity || task.fileIdentity) {
+      if (typeof reconcileTaskIdentitySync === 'function') reconcileTaskIdentitySync(task);
+      if (task.directoryIdentity) validateDirectoryIdentity(task.directoryIdentity, task.savePath);
     }
     if (!isRegularFile(task.savePath) || fs.statSync(task.savePath).size <= 1024 * 100) return false;
     return task.fileIdentity ? fileIdentityStillSameObject(task.fileIdentity, task.savePath) : legacyFileMatches(task, task.savePath);
@@ -3569,17 +3655,21 @@ async function readDirectoryIdentityAsync(directory) {
   const real = await fsp.realpath(directory);
   const stat = await fsp.stat(real, { bigint: true });
   if (!stat.isDirectory()) throw new Error('下载目录不可用');
-  return { directory: real, device: Number(stat.dev), ino: Number(stat.ino) };
+  const fsId = resolvePersistentFsId(real, stat.dev);
+  return fsId
+    ? { directory: real, device: Number(stat.dev), ino: Number(stat.ino), fsId }
+    : { directory: real, device: Number(stat.dev), ino: Number(stat.ino) };
 }
 
 async function directoryIdentityMismatch(identity, file) {
   try {
     const stat = await fsp.lstat(identity.directory);
     if (!stat.isDirectory() || stat.isSymbolicLink()) return 'type';
-    if (stat.dev !== identity.device) return 'device';
     const identityPath = await fsp.realpath(identity.directory);
     const parentPath = await fsp.realpath(path.dirname(file));
     if (path.relative(identityPath, parentPath) !== '') return 'path';
+    const currentFsId = resolvePersistentFsId(identityPath, stat.dev);
+    if (!volumeMatchesIdentity(identity, stat.dev, currentFsId)) return 'device';
     if (Number.isSafeInteger(identity.ino) && identity.ino > 0
       && Number.isSafeInteger(stat.ino) && stat.ino > 0
       && stat.ino !== identity.ino) return 'inode';
@@ -3622,6 +3712,9 @@ async function completeTaskFileForList(task, conflicts) {
   if (task.pathConflict) return failed('path-conflict');
   if (conflicts.get(task.savePath)?.has(task)) return failed('task-conflict');
   if (task.nasDestination && !await nasDestinationCurrentAsync(task.nasDestination, task.savePath)) return failed('nas-identity');
+  if (!task.nasDestination && (task.directoryIdentity || task.fileIdentity)) {
+    await reconcileTaskIdentityAsync(task);
+  }
   if (!task.nasDestination && task.directoryIdentity) {
     const mismatch = await directoryIdentityMismatch(task.directoryIdentity, task.savePath);
     if (mismatch) return failed(`directory-${mismatch}`);
@@ -4242,11 +4335,24 @@ ipcMain.handle('cancel-merge', async (event, id) => {
 
 ipcMain.handle('delete-merge-task', async (event, id) => {
   const task = mergeTasks.find(m => m.id === id);
-  if (task?.status === 'running') return { success: false, error: '请先取消合并，再移除记录' };
+  if (isActiveMergeTask(task)) return { success: false, error: '请先取消合并，再移除记录' };
   const previous = mergeTasks;
   mergeTasks = mergeTasks.filter(m => m.id !== id);
   if (!saveMergeTasks()) { mergeTasks = previous; return { success: false, error: '无法保存任务记录' }; }
   return { success: true };
+});
+
+ipcMain.handle('clear-merge-tasks', async () => {
+  const previous = mergeTasks;
+  const { kept, cleared, remaining } = partitionClearableMergeTasks(previous);
+  if (cleared === 0) return { success: true, cleared: 0, remaining };
+  // 仅清理已结束的合并历史记录，绝不删除磁盘视频文件，也不中断进行中/排队中的合并任务。
+  mergeTasks = kept;
+  if (!saveMergeTasks()) {
+    mergeTasks = previous;
+    return { success: false, error: '无法保存任务记录', cleared: 0, remaining: previous.length };
+  }
+  return { success: true, cleared, remaining };
 });
 
 function saveMergeTasks() {
@@ -6418,6 +6524,7 @@ function scheduleSeriesTextExport({ seriesId, seriesTitle, episodes, kinds, requ
       const task = downloadTasks.find(item => String(item.hongguoInfo?.series_id) === sid
         && String(item.hongguoInfo?.vid) === String(ep.vid));
       if (task?.savePath) {
+        if (!task.nasDestination) reconcileTaskIdentitySync(task);
         return {
           id: task.id,
           vid: String(task.hongguoInfo.vid),
@@ -7200,7 +7307,7 @@ async function saveSettings(settings) {
       }
     }
     if (typeof pumpQueue === 'function') pumpQueue();
-    if (typeof sendToRenderer === 'function') sendToRenderer('download-queue-changed', {});
+    if (typeof emitDownloadQueueChanged === 'function') emitDownloadQueueChanged({});
     const wasFallback = proxyStartupFallback;
     proxyStartupFallback = false;
     if (wasFallback) ensureBackgroundSchedules();
@@ -7285,8 +7392,11 @@ function isDeletedLocalSubdirectory(identity, savePath) {
   }
   try {
     const parentStat = fs.lstatSync(parent);
-    if (!parentStat.isDirectory() || parentStat.isSymbolicLink() || parentStat.dev !== identity.device) return false;
-    if (fs.realpathSync(saveParent) !== fs.realpathSync(parent)) return false;
+    if (!parentStat.isDirectory() || parentStat.isSymbolicLink()) return false;
+    const realParent = fs.realpathSync(parent);
+    if (fs.realpathSync(saveParent) !== realParent) return false;
+    const parentFsId = resolvePersistentFsId(realParent, parentStat.dev);
+    if (!volumeMatchesIdentity(identity, parentStat.dev, parentFsId)) return false;
     if (path.basename(saveDir) !== path.basename(identity.directory)) return false;
   } catch (_) {
     return false;
@@ -7296,6 +7406,9 @@ function isDeletedLocalSubdirectory(identity, savePath) {
 
 /** 单任务与单集共用：文件及其临时产物必须归目标记录独占。 */
 async function validateNasDeletion(tasks, paths = []) {
+  for (const task of tasks) {
+    if (!task.nasDestination) reconcileTaskIdentitySync(task);
+  }
   const expected = tasks.map(task => ({ task, savePath: task.savePath, destination: task.nasDestination, directoryIdentity: task.directoryIdentity }));
   const directories = [...new Map([...paths, ...tasks.map(task => task.savePath)].filter(Boolean)
     .map(file => [path.dirname(file), file])).values()].map(file => {
@@ -7409,16 +7522,16 @@ function removeFinishedRecords(seriesId, saveChanges = false) {
   const ids = downloadTasks.filter(task => (seriesId == null || String(task.hongguoInfo?.series_id) === String(seriesId)) && !isTaskInFlight(task) && !hasPendingTemporaries(task)
     && (task.status === 'completed' || Array.isArray(task.temporaryDownloads) && task.temporaryDownloads.length === 0)
     && task.savePath && episodeFilePaths(task.savePath).every(file => !fs.existsSync(file))).map(task => task.id);
-  if (ids.length || saveChanges) dropTaskRecords(ids);
+  if (ids.length || saveChanges) dropTaskRecords(ids, false, { manualPause: Boolean(saveChanges) });
 }
 
 /** 删掉一组任务记录（从内存与队列中移除） */
-function dropTaskRecords(ids, keepFiles = false) {
+function dropTaskRecords(ids, keepFiles = false, options = {}) {
   const set = new Set(ids.filter(id => !downloadTasks.some(task => task.id === id && (isTaskInFlight(task) || !keepFiles && hasPendingTemporaries(task)))));
   const previousTasks = downloadTasks, previousQueue = downloadQueue;
   downloadTasks = downloadTasks.filter((t) => !set.has(t.id));
   downloadQueue = downloadQueue.filter((t) => !set.has(t.id));
-  try { saveDownloadTasks(); }
+  try { saveDownloadTasks({ manualPause: Boolean(options?.manualPause) }); }
   catch (error) { downloadTasks = previousTasks; downloadQueue = previousQueue; throw error; }
   return previousTasks.length - downloadTasks.length;
 }
@@ -7427,6 +7540,7 @@ async function deleteTaskRecords(taskIds, options) {
   const deleteFiles = options?.deleteFiles === true;
   let freed = 0, failed = 0, fileCount = 0, count = 0;
   let cancelledRetries = false;
+  let stoppedActive = false;
   const removed = [], errors = [], warnings = [];
   const prepared = [];
   for (const id of new Set(taskIds)) {
@@ -7439,6 +7553,7 @@ async function deleteTaskRecords(taskIds, options) {
       cancelledRetries = cancelScheduledRetries([task]) || cancelledRetries;
       clearSourceRetry(task);
       if (isTaskInFlight(task)) {
+        stoppedActive = true;
         await stopTaskAndWait(task);
         if (!downloadTasks.includes(task) || isTaskInFlight(task) || task.cancelled === false || task.retryAt) {
           errors.push('任务状态已变化，已保留文件和记录，请重试'); continue;
@@ -7465,7 +7580,8 @@ async function deleteTaskRecords(taskIds, options) {
       removed.push(id);
     } catch (error) { errors.push(error.message); }
   }
-  try { if (removed.length || cancelledRetries) count = dropTaskRecords(removed, !deleteFiles); }
+  const manualPause = stoppedActive || cancelledRetries;
+  try { if (removed.length || cancelledRetries) count = dropTaskRecords(removed, !deleteFiles, { manualPause }); }
   catch (error) { errors.push(`任务记录保存失败，原记录已保留：${error.message}${cancelledRetries ? '；自动重试取消状态未保存' : ''}`); }
   return { success: errors.length === 0, count, fileCount, freed, failed, warning: warnings.length ? [...new Set(warnings)].join('；') : undefined, error: errors.length ? [...new Set(errors)].join('；') : undefined };
 }
@@ -7557,14 +7673,14 @@ async function deleteEpisodeFile(seriesId, vidIndex, validateBeforeDelete) {
     const cancelledRetries = cancelScheduledRetries(tasks);
     const result = await removeEpisodeFiles(ownedPaths, tasks, validateBeforeDelete);
     if (result.warning || result.failed) {
-      try { if (cancelledRetries) dropTaskRecords([]); }
+      try { if (cancelledRetries) dropTaskRecords([], false, { manualPause: true }); }
       catch (error) { return { ...result, success: false, error: `任务记录保存失败，原记录已保留：${error.message}${cancelledRetries ? '；自动重试取消状态未保存' : ''}` }; }
       return { ...result, success: false,
         error: [result.warning, result.failed ? '文件删除失败，任务记录已保留' : ''].filter(Boolean).join('；') || undefined };
     }
     const ids = tasks.filter(task => task.savePath && ownsEpisodeFiles(task.savePath, tasks)
       && !hasPendingTemporaries(task) && episodeFilePaths(task.savePath).every(file => !fs.existsSync(file))).map(task => task.id);
-    try { if (ids.length || cancelledRetries) dropTaskRecords(ids); }
+    try { if (ids.length || cancelledRetries) dropTaskRecords(ids, false, { manualPause: cancelledRetries }); }
     catch (error) { return { ...result, success: false, error: `文件清理已执行；任务记录保存失败，原记录已保留：${error.message}${cancelledRetries ? '；自动重试取消状态未保存' : ''}` }; }
     return { ...result, success: true, error: undefined };
   } catch (error) {
@@ -7723,15 +7839,15 @@ ipcMain.handle('stop-download', async (event, taskId) => {
   if (!task) return { success: false, error: '任务不存在' };
 
   const snapshot = snapshotQueueTasks([task]);
+  clearSourceRetry(task);
   task.cancelled = true;
   delete task.retryAt; delete task.sourceRetries; delete task.sourceRetryLimit;
   task.status = 'stopped';
   task.error = '';
   task.endTime = Date.now();
   downloadQueue = downloadQueue.filter(item => item.id !== task.id);
-  try { saveDownloadTasks(); }
+  try { saveDownloadTasks({ manualPause: true }); }
   catch (error) { restoreQueueTasks(snapshot); throw error; }
-  clearSourceRetry(task);
   if (task.cancelSource) { try { task.cancelSource.cancel('用户停止下载'); } catch (_) {} }
   if (task.writer) { try { task.writer.destroy(); } catch (_) {} }
   delete task.cancelSource;
@@ -7818,11 +7934,40 @@ ipcMain.handle('resume-all', async () => {
 ipcMain.handle('get-queue-status', async () => ({
   active: activeDownloads,
   queued: downloadQueue.length,
+  activeTasksCount: countActiveDownloadTasks(),
+  retryingCount: countRetryingDownloadTasks(),
   maxConcurrent: MAX_CONCURRENT_DOWNLOADS,
   postProcessing: activePostProcessing,
   maxConcurrentTranscode: MAX_CONCURRENT_TRANSCODES,
   cooldownUntil: hongguoDownloadReadyAt > Date.now() ? hongguoDownloadReadyAt : 0,
 }));
+
+let postDownloadQuitTimer = null;
+function hasPendingWorkBlockingAutoQuit() {
+  return countActiveDownloadTasks() > 0
+    || countRetryingDownloadTasks() > 0
+    || Boolean(batchMergeState?.running)
+    || mergeTasks.some(isActiveMergeTask);
+}
+
+// 下载完成后轻自动操作：仅安全退出当前应用（严禁休眠/关机等系统电源命令）
+ipcMain.handle('quit-app-after-downloads', async () => {
+  if (hasPendingWorkBlockingAutoQuit()) {
+    if (postDownloadQuitTimer) {
+      clearTimeout(postDownloadQuitTimer);
+      postDownloadQuitTimer = null;
+    }
+    return { success: false, error: '当前仍有下载、自动重试或合并任务在进行，已取消自动关闭' };
+  }
+  if (postDownloadQuitTimer) return { success: true };
+  // 走标准 app.quit()，经过 before-quit 完成所有持久化刷盘与 SQLite 安全关闭；延迟窗口内二次复核防竞态。
+  postDownloadQuitTimer = setTimeout(() => {
+    postDownloadQuitTimer = null;
+    if (hasPendingWorkBlockingAutoQuit()) return;
+    app.quit();
+  }, 50);
+  return { success: true };
+});
 
 ipcMain.handle('open-folder', async (event, taskId) => {
   const task = downloadTasks.find((t) => t.id === taskId);
@@ -7843,6 +7988,7 @@ ipcMain.handle('open-folder', async (event, taskId) => {
 
   if (task.customDir && fs.existsSync(task.customDir)) {
     try {
+      reconcileTaskIdentitySync(task);
       if (task.directoryIdentity) validateDirectoryIdentity(task.directoryIdentity, task.savePath || path.join(task.customDir, 'directory-check'));
       const stat = fs.lstatSync(task.customDir);
       if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error();
@@ -7851,7 +7997,10 @@ ipcMain.handle('open-folder', async (event, taskId) => {
     return { success: true };
   }
   if (task.savePath && fs.existsSync(task.savePath)) {
-    try { if (task.directoryIdentity) validateDirectoryIdentity(task.directoryIdentity, task.savePath); }
+    try {
+      reconcileTaskIdentitySync(task);
+      if (task.directoryIdentity) validateDirectoryIdentity(task.directoryIdentity, task.savePath);
+    }
     catch (_) { return { success: false, error: '下载目录不可用或挂载已变化，已保留文件和任务记录；请确认原目录后重试' }; }
     const stat = fs.lstatSync(task.savePath);
     if (stat.isSymbolicLink()) return { success: false, error: '路径不存在' };
@@ -8593,6 +8742,11 @@ function createWindow() {
   mainWindow.on('leave-full-screen', syncMainWindowScale);
   mainWindow.webContents.on('did-finish-load', syncMainWindowScale);
   mainWindow.webContents.on('zoom-changed', (_event, direction) => changeMainWindowZoom(direction));
+  attachContextMenu(contents, {
+    Menu,
+    getLanguage: () => nativeLanguage || app.getLocale?.() || 'zh-CN',
+    getWindow: () => (stealth?.enabled ? undefined : mainWindow),
+  });
   syncMainWindowScale();
   rendererSecurity.protectWindow(mainWindow);
   attachFloatingPlayerWindow(mainWindow, {
@@ -8787,7 +8941,7 @@ if (hasSingleInstanceLock) app.whenReady().then(async () => {
     });
 
     if (process.platform === 'darwin') {
-      app.setAboutPanelOptions?.({ applicationVersion: APP_VERSION.replace(/^(\d+\.\d+)\.0$/, '$1'), version: '' });
+      app.setAboutPanelOptions?.({ applicationVersion: APP_VERSION, version: '' });
       const systemLanguage = app.getPreferredSystemLanguages?.()[0] || app.getLocale();
       applyInterfaceLanguage(/^zh(?:[-_.@]|$)/i.test(systemLanguage) ? 'zh-CN' : /^vi(?:[-_.@]|$)/i.test(systemLanguage) ? 'vi' : 'en');
     }
